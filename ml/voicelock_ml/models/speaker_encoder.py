@@ -1,7 +1,9 @@
-"""Speaker embedding & frame-level acoustic prompt bank encoders (PyTorch + WeSpeaker ONNX)."""
+"""Speaker embedding & frame-level acoustic prompt bank encoders (CAM++ pretrained + on-device)."""
 
 from __future__ import annotations
 
+import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -13,8 +15,12 @@ from torch import nn
 from voicelock_ml.config import DEFAULT_PROMPT_FRAMES, DEFAULT_SPK_EMB_DIM, SAMPLE_RATE
 
 
+def _povey_window(win_length: int) -> torch.Tensor:
+    return torch.hann_window(win_length).pow(0.85)
+
+
 class LogMelFbank(nn.Module):
-    """80-dim log-mel filterbank compatible with WeSpeaker / CAM++ (16 kHz, 25 ms/10 ms)."""
+    """80-dim Kaldi-compatible log-mel filterbank (16 kHz, 25 ms/10 ms, pre-emphasis 0.97)."""
 
     def __init__(self, sample_rate: int = SAMPLE_RATE, n_mels: int = 80) -> None:
         super().__init__()
@@ -27,11 +33,17 @@ class LogMelFbank(nn.Module):
             f_min=20.0,
             f_max=7600.0,
             power=2.0,
+            mel_scale="htk",
+            norm=None,
+            window_fn=_povey_window,
+            center=False,
         )
 
     def forward(self, wav: torch.Tensor) -> torch.Tensor:
-        """Compute mean-normalized log-mel features [B, n_mels, T] from [B, L]."""
-        mel_spec = self.mel(wav.float())
+        """Compute mean-normalized Kaldi-like log-mel features [B, 80, T] from [B, L]."""
+        w = wav.float() * 32768.0
+        w = torch.cat([w[:, :1], w[:, 1:] - 0.97 * w[:, :-1]], dim=-1)
+        mel_spec = self.mel(w)
         log_mel = torch.log(mel_spec.clamp_min(1e-6))
         return log_mel - log_mel.mean(dim=-1, keepdim=True)
 
@@ -100,16 +112,16 @@ class OnDeviceSpeakerEncoder(nn.Module):
 
     def forward_fbank(self, fbank: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """ONNX/CoreML-safe forward from mean-normalized log-mel [B, 80, T]."""
-        feats = self.blocks(self.stem(fbank))  # [B, C, T]
+        feats = self.blocks(self.stem(fbank))
         attn = torch.softmax(self.attn_weight(feats), dim=-1)
         mean = (feats * attn).sum(dim=-1)
         var = ((feats - mean.unsqueeze(-1)).pow(2) * attn).sum(dim=-1)
         std = torch.sqrt(var.clamp_min(1e-6))
         emb = F.normalize(self.emb_proj(torch.cat([mean, std], dim=-1)), p=2, dim=-1)
 
-        prompt_seq = self.prompt_proj(feats)  # [B, D_prompt, T]
-        slot_weights = torch.softmax(self.prompt_attn(prompt_seq), dim=-1)  # [B, T_p, T]
-        tokens = torch.bmm(slot_weights, prompt_seq.transpose(1, 2))  # [B, T_p, D_prompt]
+        prompt_seq = self.prompt_proj(feats)
+        slot_weights = torch.softmax(self.prompt_attn(prompt_seq), dim=-1)
+        tokens = torch.bmm(slot_weights, prompt_seq.transpose(1, 2))
         return emb, tokens
 
     def forward(self, wav: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -117,10 +129,83 @@ class OnDeviceSpeakerEncoder(nn.Module):
         return self.forward_fbank(self.fbank(wav))
 
 
+def _load_wespeaker_campplus() -> nn.Module:
+    """Import WeSpeaker CAMPPlus without triggering optional CLI dependencies."""
+    import importlib.util
+    from huggingface_hub import hf_hub_download
+
+    if "wespeaker" not in sys.modules:
+        spec = importlib.util.find_spec("wespeaker")
+        if spec is None or not spec.submodule_search_locations:
+            raise ImportError("wespeaker package not installed")
+        pkg = types.ModuleType("wespeaker")
+        pkg.__path__ = list(spec.submodule_search_locations)
+        sys.modules["wespeaker"] = pkg
+
+    from wespeaker.models.campplus import CAMPPlus
+
+    model = CAMPPlus(feat_dim=80, embed_dim=512, pooling_func="TSTP")
+    ckpt = hf_hub_download("Wespeaker/wespeaker-voxceleb-campplus", "avg_model.pt")
+    state = torch.load(ckpt, map_location="cpu", weights_only=True)
+    model.load_state_dict(state, strict=False)
+    for param in model.parameters():
+        param.requires_grad = False
+    return model.eval()
+
+
+class PretrainedCAMPPlusEncoder(nn.Module):
+    """Frozen VoxCeleb2 WeSpeaker CAM++ (512-dim SOTA) + trainable frame-level acoustic prompt bank."""
+
+    def __init__(
+        self,
+        emb_dim: int = DEFAULT_SPK_EMB_DIM,
+        prompt_dim: int = 128,
+        prompt_frames: int = DEFAULT_PROMPT_FRAMES,
+    ) -> None:
+        super().__init__()
+        self.emb_dim = emb_dim
+        self.prompt_dim = prompt_dim
+        self.prompt_frames = prompt_frames
+        self.fbank = LogMelFbank()
+        self.campp = _load_wespeaker_campplus()
+        self.emb_adapter = nn.Sequential(
+            nn.Linear(512, emb_dim),
+            nn.LayerNorm(emb_dim),
+        )
+        self.token_from_emb = nn.Linear(512, prompt_dim)
+        self.frame_encoder = nn.Sequential(
+            nn.Conv1d(80, prompt_dim, kernel_size=5, padding=2),
+            nn.GroupNorm(8, prompt_dim),
+            nn.SiLU(),
+            nn.Conv1d(prompt_dim, prompt_dim, kernel_size=3, padding=1),
+            nn.GroupNorm(8, prompt_dim),
+            nn.SiLU(),
+        )
+        self.prompt_attn = nn.Conv1d(prompt_dim, prompt_frames, kernel_size=1)
+
+    def forward_fbank(self, fbank: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Extract frozen VoxCeleb2 embedding [B, D_spk] and fused prompt tokens [B, T_p, D_p]."""
+        self.campp.eval()
+        raw_out = self.campp(fbank.transpose(1, 2).float())
+        raw_emb = raw_out[-1] if isinstance(raw_out, tuple) else raw_out
+        raw_emb = F.normalize(raw_emb, p=2, dim=-1).to(fbank.dtype)
+        emb = F.normalize(self.emb_adapter(raw_emb), p=2, dim=-1)
+
+        seq = self.frame_encoder(fbank)
+        weights = torch.softmax(self.prompt_attn(seq), dim=-1)
+        frame_tokens = torch.bmm(weights, seq.transpose(1, 2))
+        tokens = frame_tokens + self.token_from_emb(raw_emb).unsqueeze(1)
+        return emb, tokens
+
+    def forward(self, wav: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Extract SOTA VoxCeleb2 embedding and frame-level prompt bank from waveform [B, L]."""
+        return self.forward_fbank(self.fbank(wav))
+
+
 class SpeakerExportWrapper(nn.Module):
     """ONNX/CoreML export wrapper accepting precomputed 80-bin log-mel [B, 80, T]."""
 
-    def __init__(self, encoder: OnDeviceSpeakerEncoder) -> None:
+    def __init__(self, encoder: OnDeviceSpeakerEncoder | PretrainedCAMPPlusEncoder) -> None:
         super().__init__()
         self.encoder = encoder
 
@@ -144,7 +229,7 @@ class PretrainedWeSpeakerONNX:
     @torch.no_grad()
     def embed(self, wav: torch.Tensor) -> torch.Tensor:
         """Compute L2-normalized speaker embeddings [B, D] via WeSpeaker ONNX."""
-        feats = self._fbank(wav.cpu()).transpose(1, 2).numpy().astype(np.float32)  # [B, T, 80]
+        feats = self._fbank(wav.cpu()).transpose(1, 2).numpy().astype(np.float32)
         raw = self._session.run(None, {self._input_name: feats})[0]
         emb = torch.from_numpy(raw).to(wav.device)
         return F.normalize(emb, p=2, dim=-1)

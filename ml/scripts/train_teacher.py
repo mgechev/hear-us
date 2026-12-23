@@ -50,10 +50,22 @@ def _build_loaders(args: argparse.Namespace) -> tuple[DynamicTSEDataset, DataLoa
     train_ds = DynamicTSEDataset(train_gen, epoch_size=args.train_samples_per_epoch, base_seed=args.seed)
     val_ds = DynamicTSEDataset(val_gen, epoch_size=args.val_samples, base_seed=args.seed + 999, deterministic=True)
     train_loader = DataLoader(
-        train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True
+        train_ds,
+        batch_size=args.batch_size,
+        shuffle=True,
+        num_workers=args.num_workers,
+        pin_memory=True,
+        drop_last=True,
+        persistent_workers=(args.num_workers > 0),
+        prefetch_factor=4 if args.num_workers > 0 else None,
     )
     val_loader = DataLoader(
-        val_ds, batch_size=args.batch_size, shuffle=False, num_workers=max(1, args.num_workers // 2), pin_memory=True
+        val_ds,
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=max(1, args.num_workers // 2),
+        pin_memory=True,
+        persistent_workers=(args.num_workers > 0),
     )
     return train_ds, train_loader, val_loader
 
@@ -162,6 +174,7 @@ def main() -> None:
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--max-minutes", type=float, default=360.0)
     parser.add_argument("--no-wavlm", action="store_true")
+    parser.add_argument("--use-pretrained-campp", action="store_true")
     parser.add_argument("--wavlm-lora-rank", type=int, default=0)
     parser.add_argument("--train-cfm-steps", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
@@ -173,6 +186,7 @@ def main() -> None:
 
     cfg = TeacherConfig(
         use_wavlm=not args.no_wavlm,
+        use_pretrained_campp=args.use_pretrained_campp,
         wavlm_freeze=True,
         wavlm_lora_rank=args.wavlm_lora_rank if args.stage >= 2 else 0,
         gradient_checkpointing=(device.type == "cuda"),

@@ -55,6 +55,7 @@ class TeacherConfig:
     spk_emb_dim: int = DEFAULT_SPK_EMB_DIM
     prompt_frames: int = DEFAULT_PROMPT_FRAMES
     use_wavlm: bool = True
+    use_pretrained_campp: bool = False
     wavlm_model_name: str = "microsoft/wavlm-large"
     wavlm_freeze: bool = True
     wavlm_lora_rank: int = 0
@@ -77,4 +78,5 @@ class StudentConfig:
     prompt_frames: int = 16
     lookahead_frames: int = STREAM_LOOKAHEAD_FRAMES
     teacher_emb_dim: int = 128
+    use_pretrained_campp: bool = False
     dropout: float = 0.0

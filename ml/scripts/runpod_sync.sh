@@ -18,7 +18,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ML_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 ssh "${SSH_OPTS[@]}" "root@${POD_IP}" "mkdir -p /workspace/voicelock/ml /workspace/hf-cache /workspace/data /workspace/runs"
-tar -C "$ML_DIR" --exclude='.venv' --exclude='__pycache__' --exclude='.pytest_cache' --exclude='exports' --exclude='data' --exclude='checkpoints' --exclude='runs' -cf - . \
-  | ssh "${SSH_OPTS[@]}" "root@${POD_IP}" "tar -C /workspace/voicelock/ml -xf -"
+COPYFILE_DISABLE=1 tar -C "$ML_DIR" --exclude='__pycache__' --exclude='*.pyc' -cf - pyproject.toml voicelock_ml scripts tests \
+  | ssh "${SSH_OPTS[@]}" "root@${POD_IP}" "tar --no-same-owner -C /workspace/voicelock/ml -xf -"
 
 echo "Synced $ML_DIR -> root@${POD_IP}:/workspace/voicelock/ml"

@@ -67,7 +67,7 @@ class MultiPromptConditioner(nn.Module):
             nn.SiLU(),
             nn.Linear(emb_dim * 2, emb_dim * 2),
         )
-        nn.init.zeros_(self.film[-1].weight)
+        nn.init.normal_(self.film[-1].weight, std=0.02)
         nn.init.zeros_(self.film[-1].bias)
 
     def forward(

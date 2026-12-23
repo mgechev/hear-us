@@ -12,7 +12,7 @@ from voicelock_ml.config import TeacherConfig
 from voicelock_ml.models.band_split import TEACHER_BAND_WIDTHS, BandSplit
 from voicelock_ml.models.heads import DualSpectralHead, SpeakerPresenceHead
 from voicelock_ml.models.prompt_utils import encode_candidate_embeddings, encode_prompt_bank
-from voicelock_ml.models.speaker_encoder import OnDeviceSpeakerEncoder
+from voicelock_ml.models.speaker_encoder import OnDeviceSpeakerEncoder, PretrainedCAMPPlusEncoder
 from voicelock_ml.models.stft import ComplexSTFT
 from voicelock_ml.models.tf_backbone import TFLocoformerBlock
 from voicelock_ml.models.wavlm_adapter import WavLMAdapter
@@ -40,10 +40,18 @@ class VoiceLockTeacher(nn.Module):
 
         self.stft = ComplexSTFT(audio.n_fft, audio.hop_length, audio.win_length)
         self.band_split = BandSplit(TEACHER_BAND_WIDTHS, self.cfg.emb_dim, audio.n_freq_bins)
-        self.speaker_encoder = OnDeviceSpeakerEncoder(
-            emb_dim=self.cfg.spk_emb_dim,
-            prompt_dim=self.cfg.emb_dim,
-            prompt_frames=self.cfg.prompt_frames,
+        self.speaker_encoder = (
+            PretrainedCAMPPlusEncoder(
+                emb_dim=self.cfg.spk_emb_dim,
+                prompt_dim=self.cfg.emb_dim,
+                prompt_frames=self.cfg.prompt_frames,
+            )
+            if self.cfg.use_pretrained_campp
+            else OnDeviceSpeakerEncoder(
+                emb_dim=self.cfg.spk_emb_dim,
+                prompt_dim=self.cfg.emb_dim,
+                prompt_frames=self.cfg.prompt_frames,
+            )
         )
         self.wavlm = (
             WavLMAdapter(

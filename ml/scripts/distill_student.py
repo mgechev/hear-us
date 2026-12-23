@@ -87,7 +87,10 @@ def main() -> None:
     for p in teacher.parameters():
         p.requires_grad = False
 
-    s_cfg = StudentConfig(teacher_emb_dim=t_cfg.emb_dim)
+    s_cfg = StudentConfig(
+        teacher_emb_dim=t_cfg.emb_dim,
+        use_pretrained_campp=getattr(t_cfg, "use_pretrained_campp", False),
+    )
     student = VoiceLockStudent(s_cfg).to(device)
     n_params = sum(p.numel() for p in student.parameters())
     print(f"[distill] Student params={n_params/1e6:.2f}M (FP16 ~{n_params*2/1e6:.1f} MB)")
