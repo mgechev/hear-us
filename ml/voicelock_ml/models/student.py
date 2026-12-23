@@ -50,6 +50,7 @@ class VoiceLockStudent(nn.Module):
                     conv_kernel=self.cfg.conv_kernel,
                     dropout=self.cfg.dropout,
                     lookahead_frames=self.cfg.lookahead_frames,
+                    num_bands=len(STUDENT_BAND_WIDTHS),
                 )
                 for _ in range(self.cfg.num_blocks)
             ]

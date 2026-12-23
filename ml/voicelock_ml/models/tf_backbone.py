@@ -134,9 +134,12 @@ class TFLocoformerBlock(nn.Module):
         conv_kernel: int = 4,
         dropout: float = 0.0,
         lookahead_frames: int | None = None,
+        num_bands: int = 41,
     ) -> None:
         super().__init__()
-        self.conditioner = MultiPromptConditioner(emb_dim, spk_emb_dim, prompt_dim, num_heads)
+        self.conditioner = MultiPromptConditioner(
+            emb_dim, spk_emb_dim, prompt_dim, num_heads, num_bands=num_bands
+        )
         self.freq_block = AxisAttentionBlock(
             emb_dim, num_heads, ffn_dim, conv_kernel=conv_kernel, dropout=dropout
         )

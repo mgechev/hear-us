@@ -52,23 +52,29 @@ class MultiPromptConditioner(nn.Module):
         spk_emb_dim: int,
         prompt_dim: int,
         num_heads: int = 4,
+        num_bands: int = 41,
     ) -> None:
         super().__init__()
         self.norm = nn.LayerNorm(emb_dim)
         self.pos_role = nn.Parameter(torch.randn(1, 1, prompt_dim) * 0.02)
         self.neg_role = nn.Parameter(torch.randn(1, 1, prompt_dim) * 0.02)
+        self.band_embed = nn.Parameter(torch.randn(1, num_bands, 1, emb_dim) * 0.02)
 
         self.pos_attn = _MaskedPromptCrossAttention(emb_dim, prompt_dim, num_heads)
         self.neg_attn = _MaskedPromptCrossAttention(emb_dim, prompt_dim, num_heads)
         self.neg_gate = nn.Linear(emb_dim, emb_dim)
 
-        self.film = nn.Sequential(
-            nn.Linear(spk_emb_dim * 2, emb_dim * 2),
+        self.spk_proj = nn.Sequential(
+            nn.Linear(spk_emb_dim * 2, emb_dim),
+            nn.SiLU(),
+        )
+        self.band_film = nn.Sequential(
+            nn.Linear(emb_dim * 2, emb_dim * 2),
             nn.SiLU(),
             nn.Linear(emb_dim * 2, emb_dim * 2),
         )
-        nn.init.normal_(self.film[-1].weight, std=0.02)
-        nn.init.zeros_(self.film[-1].bias)
+        nn.init.normal_(self.band_film[-1].weight, std=0.02)
+        nn.init.zeros_(self.band_film[-1].bias)
 
     def forward(
         self,
@@ -80,23 +86,22 @@ class MultiPromptConditioner(nn.Module):
         neg_tokens: torch.Tensor,
         neg_token_mask: torch.Tensor,
     ) -> torch.Tensor:
-        """Condition T-F features [B, K, T, D] on aggregated embeddings and prompt token banks."""
-        bsz, _bands, _time_steps, dim = x.shape
-        # Pool along frequency for compact T-axis prompt cross-attention -> broadcast back
+        """Condition T-F features [B, K, T, D] on band-specific speaker FiLM and prompt cross-attn."""
+        bsz, bands, _time_steps, dim = x.shape
         time_feat = self.norm(x.mean(dim=1))  # [B, T, D]
 
         pos_delta = self.pos_attn(time_feat, pos_tokens + self.pos_role, pos_token_mask)
         neg_ctx = self.neg_attn(time_feat, neg_tokens + self.neg_role, neg_token_mask)
         suppression = torch.sigmoid(self.neg_gate(neg_ctx))
 
-        film_params = self.film(torch.cat([pos_emb, neg_emb], dim=-1))  # [B, 2D]
-        gamma, beta = film_params.chunk(2, dim=-1)
+        spk_vec = self.spk_proj(torch.cat([pos_emb, neg_emb], dim=-1))  # [B, D]
+        spk_exp = spk_vec.view(bsz, 1, 1, dim).expand(bsz, bands, 1, dim)
+        band_code = self.band_embed[:, :bands, :, :].expand(bsz, bands, 1, dim)
+        gamma, beta = self.band_film(torch.cat([spk_exp, band_code], dim=-1)).chunk(2, dim=-1)
 
-        gamma_b = (1.0 + gamma).view(bsz, 1, 1, dim)
-        beta_b = beta.view(bsz, 1, 1, dim)
         pos_b = pos_delta.unsqueeze(1)
         sup_b = suppression.unsqueeze(1)
         has_neg = (neg_token_mask.sum(dim=-1) > 0.5).float().view(bsz, 1, 1, 1)
 
-        conditioned = x * gamma_b + beta_b + pos_b
+        conditioned = x * (1.0 + gamma) + beta + pos_b
         return conditioned * (1.0 - has_neg * 0.5 * sup_b)

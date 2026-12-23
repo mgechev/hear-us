@@ -46,6 +46,8 @@ class CurriculumStageConfig:
     num_candidates: int = 6
     lang_weights: tuple[tuple[str, float], ...] = (("en", 0.60), ("bg", 0.30), ("bilingual", 0.10))
     target_k_probs: tuple[float, ...] = (0.15, 0.55, 0.20, 0.10)  # k in {0, 1, 2, 3}
+    min_interferers: int = 1
+    max_interferers: int = 3
     noise_prob: float = 0.85
     rir_prob: float = 0.70
     noisy_enroll_prob: float = 0.50
@@ -56,10 +58,12 @@ class CurriculumStageConfig:
 
 
 def stage1_config() -> CurriculumStageConfig:
-    """Stage 1: Clean high-overlap foundation (k in {1, 2}, no noise/RIR)."""
+    """Stage 1: Clean high-overlap 2-speaker foundation (k=1, 1 interferer, no noise/RIR)."""
     return CurriculumStageConfig(
         stage=1,
-        target_k_probs=(0.0, 0.80, 0.20, 0.0),
+        target_k_probs=(0.0, 1.0, 0.0, 0.0),
+        min_interferers=1,
+        max_interferers=1,
         noise_prob=0.0,
         rir_prob=0.0,
         noisy_enroll_prob=0.0,
@@ -259,7 +263,8 @@ class DynamicMixtureGenerator:
 
         k_probs = np.array(cfg.target_k_probs, dtype=np.float64)
         k_targets = int(rng.choice(len(k_probs), p=k_probs / k_probs.sum()))
-        n_intf = int(rng.integers(1, 3)) if k_targets >= 2 else int(rng.integers(1, 4))
+        hi_intf = min(cfg.max_interferers, 2) if k_targets >= 2 else cfg.max_interferers
+        n_intf = int(rng.integers(cfg.min_interferers, max(cfg.min_interferers, hi_intf) + 1))
         total_spks = max(1, k_targets) + n_intf
 
         chosen = self._choose_speakers(total_spks, rng)
