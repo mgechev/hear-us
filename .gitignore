@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ML data, checkpoints, and large weights (stored on RunPod volume or local cache)
+ml/data/
+ml/checkpoints/
+ml/runs/
+ml/exports/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.mlpackage/
+*.wav
+*.flac
+*.mp3
+!ml/benchmarks/samples/*.wav
+
+# Node / Rust / Tauri
+node_modules/
+dist/
+target/
+app/src-tauri/gen/
+.DS_Store
+.env
+.env.*

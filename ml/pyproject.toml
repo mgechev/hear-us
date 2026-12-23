@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "voicelock-ml"
+version = "0.1.0"
+description = "VoiceLock SOTA Target Speaker Extraction Teacher, Distilled Student, and Export Pipeline"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.4.0",
+    "torchaudio>=2.4.0",
+    "numpy>=1.26.0",
+    "scipy>=1.13.0",
+    "soundfile>=0.12.1",
+    "transformers>=4.45.0",
+    "datasets>=2.20.0",
+    "huggingface-hub>=0.25.0",
+    "onnx>=1.16.0",
+    "onnxruntime>=1.19.0",
+    "onnxscript>=0.1.0",
+    "einops>=0.8.0",
+    "tqdm>=4.66.0",
+    "pyyaml>=6.0.1",
+]
+
+[project.optional-dependencies]
+eval = [
+    "pesq>=0.0.4",
+    "pystoi>=0.4.1",
+    "faster-whisper>=1.0.3",
+]
+export = [
+    "coremltools>=8.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.6.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["voicelock_ml*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
