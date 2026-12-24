@@ -131,8 +131,15 @@ class DynamicMixtureGenerator:
     def _maybe_load_random(self, paths: list[str], rng: np.random.Generator) -> np.ndarray | None:
         if not paths:
             return None
-        path = paths[int(rng.integers(0, len(paths)))]
-        return self._loader(path, SAMPLE_RATE)
+        for _ in range(4):
+            path = paths[int(rng.integers(0, len(paths)))]
+            try:
+                wav = self._loader(path, SAMPLE_RATE)
+                if wav.size > 0 and np.isfinite(wav).all():
+                    return wav
+            except (RuntimeError, OSError, ValueError):
+                continue
+        return None
 
     def _prepare_track(
         self, raw: np.ndarray, mix_len: int, rng: np.random.Generator, use_rir: bool
