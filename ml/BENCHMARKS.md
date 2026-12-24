@@ -13,11 +13,10 @@
 | TIGER-speech + CAM++ (0-shot) | 0.82M | +6.20 (med +7.42, PESQ 1.21, ESTOI 0.492) | +6.36 (med +7.21, PESQ 1.18, ESTOI 0.493) | N/A | TBD | 0.799 | 0.612 | TBD | +3.05 (med +4.57, PESQ 1.16, ESTOI 0.339) | TBD | TBD | ~0.12 |
 | DeepFilterNet3 (Baseline) | ~2.3M | TBD | TBD | N/A | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
 | BSRNN-TSE / LookOnceToHear (Baseline) | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| **VoiceLock-Teacher (Stage 1)** | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | Offline |
-| **VoiceLock-Teacher (Stage 2)** | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | Offline |
-| **VoiceLock-Teacher (Stage 3 Final)** | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | Offline |
-| **VoiceLock-Student (FP32 PyTorch)** | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| **VoiceLock-Student (Exported ONNX/CoreML)** | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
+| **VoiceLock-TIGER Teacher (Fine-Tuned)** | 6.08M train + WavLM + CAM++ | +4.60 (PESQ 1.19, ESTOI 0.468) | +4.36 (PESQ 1.17, ESTOI 0.427) | +2.56 (+2.49 → +5.05, F1 0.733) | 88.43 | 0.429 | 0.434 | — | +3.27 (abs 16.2 dB) | 113.74 | 22.94 | Offline |
+| **VoiceLock Composite Teacher (Apache-2.0)** | MossFormer2 + FRCRN + CAM++ | **+13.41** (med +15.17, PESQ 1.84, ESTOI 0.736) | **+9.42** (med +10.99, PESQ 1.54, ESTOI 0.558) | **+4.65** (-0.57 → +4.08; med +7.19 → +8.80) | **87.56** | **0.899** | **0.648** | — | **+5.73** (med +6.65, abs 40.1 dB) | **107.06** | **30.59** | Offline |
+| **VoiceLock-Student (FP32 PyTorch)** | ~2.6M + CAM++ | In distillation | In distillation | In distillation | In distillation | In distillation | In distillation | — | In distillation | In distillation | In distillation | 0.27 / 0.129 |
+| **VoiceLock-Student (Exported ONNX/CoreML)** | ~14 MB INT8 / 8.7 MB FP16 | TBD | TBD | TBD | TBD | TBD | TBD | — | TBD | TBD | TBD | 0.27 / 0.129 |
 
 ## 2. Export Numerical Parity (PyTorch FP32 vs. ONNX / CoreML)
 
