@@ -29,18 +29,19 @@ class DynamicTSEDataset(Dataset):
         self._epoch_size = epoch_size
         self._base_seed = base_seed
         self._deterministic = deterministic
-        self._epoch = 0
+        # Shared-memory tensor so set_epoch() propagates across persistent DataLoader workers (fork & spawn).
+        self._epoch = torch.zeros(1, dtype=torch.int64).share_memory_()
 
     def set_epoch(self, epoch: int) -> None:
-        """Advance epoch seed so each training epoch draws fresh dynamic mixtures."""
-        self._epoch = epoch
+        """Advance epoch seed so each training epoch draws fresh dynamic mixtures across all workers."""
+        self._epoch[0] = int(epoch)
 
     def __len__(self) -> int:
         return self._epoch_size
 
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
         seed = self._base_seed + index if self._deterministic else (
-            self._base_seed + self._epoch * 1_000_003 + index
+            self._base_seed + int(self._epoch[0].item()) * 1_000_003 + index
         )
         rng = np.random.default_rng(seed)
         sample = self._generator.sample(rng)

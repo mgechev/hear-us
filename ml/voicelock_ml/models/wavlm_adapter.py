@@ -74,11 +74,19 @@ class WavLMAdapter(nn.Module):
             nn.LayerNorm(out_dim),
         )
         self._frozen = freeze and lora_rank == 0
+        if self._frozen:
+            self.wavlm.eval()
+
+    def train(self, mode: bool = True) -> WavLMAdapter:
+        """Keep frozen WavLM in eval mode without triggering per-forward transformers kernelize()."""
+        super().train(mode)
+        if self._frozen:
+            nn.Module.train(self.wavlm, False)
+        return self
 
     def forward(self, wav: torch.Tensor, target_frames: int) -> torch.Tensor:
         """Return STFT-aligned WavLM features [B, target_frames, out_dim] from [B, L]."""
         if self._frozen:
-            self.wavlm.eval()
             with torch.no_grad():
                 outputs = self.wavlm(wav, output_hidden_states=True)
         else:

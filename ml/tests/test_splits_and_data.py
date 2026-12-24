@@ -106,3 +106,24 @@ def test_should_generate_absent_single_and_multitarget_mixtures() -> None:
             seen_present = True
             assert float(np.max(np.abs(item["target"]))) > 0.0
     assert seen_absent and seen_present
+
+
+def _deterministic_fake_loader(path: str, sr: int) -> np.ndarray:
+    seed = abs(hash(path)) % (2**31)
+    return np.random.default_rng(seed).standard_normal(sr * 2).astype(np.float32) * 0.1
+
+
+def test_should_advance_dynamic_dataset_seed_across_persistent_workers() -> None:
+    from torch.utils.data import DataLoader
+    from voicelock_ml.data.dataset import DynamicTSEDataset
+
+    records = _make_utterances(8, 3)
+    cfg = CurriculumStageConfig(stage=1, mix_sec=1.0, enroll_sec=1.0)
+    ds = DynamicTSEDataset(DynamicMixtureGenerator(records, config=cfg, loader=_deterministic_fake_loader), epoch_size=4)
+    loader = DataLoader(ds, batch_size=2, shuffle=False, num_workers=2, persistent_workers=True)
+
+    ds.set_epoch(1)
+    ep1 = next(iter(loader))["mixture"].clone()
+    ds.set_epoch(2)
+    ep2 = next(iter(loader))["mixture"].clone()
+    assert not np.allclose(ep1.numpy(), ep2.numpy())
