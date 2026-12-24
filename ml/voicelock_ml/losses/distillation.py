@@ -8,7 +8,7 @@ from torch import nn
 
 from voicelock_ml.losses.composite import FocalPresenceLoss
 from voicelock_ml.losses.mr_stft import MultiResolutionComplexSTFTLoss
-from voicelock_ml.losses.sisdr import silence_suppression_loss, snr_loss
+from voicelock_ml.losses.sisdr import si_sdr_loss, silence_suppression_loss, snr_loss
 from voicelock_ml.models.teacher import VoiceLockOutput
 
 
@@ -37,9 +37,9 @@ class VoiceLockDistillationLoss(nn.Module):
         present: torch.Tensor,
     ) -> torch.Tensor:
         n_pres = present.sum().clamp_min(1.0)
-        snr_t = (snr_loss(student_wav, ref_wav) * present).sum() / n_pres
+        sdr_t = ((0.7 * si_sdr_loss(student_wav, ref_wav) + 0.3 * snr_loss(student_wav, ref_wav)) * present).sum() / n_pres
         stft_t = (self.mr_stft(student_wav, ref_wav) * present).sum() / n_pres
-        return snr_t + 2.0 * stft_t
+        return sdr_t + 2.0 * stft_t
 
     def _presence_distill(
         self,

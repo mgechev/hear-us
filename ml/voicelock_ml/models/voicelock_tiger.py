@@ -61,12 +61,12 @@ class USEFPerBandConditioner(nn.Module):
             nn.SiLU(),
             nn.Linear(feature_dim * 2, feature_dim * 2),
         )
-        # Zero-init residual projections so step 0 preserves 100% of pretrained TIGER weights!
-        nn.init.zeros_(self.pos_out.weight)
+        # Small-scale residual projections so step 0 stays near pretrained TIGER while passing immediate gradients!
+        nn.init.normal_(self.pos_out.weight, mean=0.0, std=0.02)
         nn.init.zeros_(self.pos_out.bias)
-        nn.init.zeros_(self.neg_out.weight)
+        nn.init.normal_(self.neg_out.weight, mean=0.0, std=0.02)
         nn.init.zeros_(self.neg_out.bias)
-        nn.init.zeros_(self.band_film[-1].weight)
+        nn.init.normal_(self.band_film[-1].weight, mean=0.0, std=0.02)
         nn.init.zeros_(self.band_film[-1].bias)
 
     def _per_band_attend(

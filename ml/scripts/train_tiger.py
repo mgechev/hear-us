@@ -29,9 +29,10 @@ def _cosine_lr(step: int, total_steps: int, warmup_steps: int, base_lr: float) -
     return base_lr * 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress)))
 
 
-def _build_loaders(args: argparse.Namespace) -> tuple[DynamicTSEDataset, DataLoader, DataLoader]:
+def _build_loaders(args: argparse.Namespace, curriculum: str | None = None) -> tuple[DynamicTSEDataset, DataLoader, DataLoader]:
     aux = json.loads(args.aux_paths.read_text(encoding="utf-8")) if args.aux_paths else {}
-    base_cfg = stage1_config() if args.curriculum == "clean" else stage2_config()
+    cur = curriculum or args.curriculum
+    base_cfg = stage1_config() if cur == "clean" else stage2_config()
     cfg = base_cfg.__class__(**{**base_cfg.__dict__, "mix_sec": args.mix_sec, "enroll_sec": args.enroll_sec})
     train_gen = DynamicMixtureGenerator(
         load_manifest(args.train_manifest),
@@ -123,6 +124,9 @@ def main() -> None:
     parser.add_argument("--mix-sec", type=float, default=3.0)
     parser.add_argument("--enroll-sec", type=float, default=3.0)
     parser.add_argument("--lr", type=float, default=5e-4)
+    parser.add_argument("--backbone-lr-mult", type=float, default=0.3)
+    parser.add_argument("--clean-warmup-epochs", type=int, default=0)
+    parser.add_argument("--freeze-backbone-epochs", type=int, default=0)
     parser.add_argument("--num-workers", type=int, default=8)
     parser.add_argument("--max-minutes", type=float, default=600.0)
     parser.add_argument("--log-every", type=int, default=200)
@@ -173,12 +177,28 @@ def main() -> None:
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"[tiger-{args.mode}] trainable_params={n_train/1e6:.2f}M blocks={cfg.num_blocks} wavlm={cfg.use_wavlm}", flush=True)
 
-    train_ds, train_loader, val_loader = _build_loaders(args)
+    train_ds, train_loader, val_loader = _build_loaders(
+        args, curriculum="clean" if args.clean_warmup_epochs > 0 else args.curriculum
+    )
     teacher_crit = VoiceLockTeacherLoss(LossWeights(wavlm_perceptual=0.0))
     distill_crit = VoiceLockDistillationLoss()
 
-    trainable = [p for p in model.parameters() if p.requires_grad]
-    optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=1e-2)
+    backbone_prefixes = ("BN.", "blocks.", "concat_blocks.")
+    backbone_params = [
+        p for n, p in model.named_parameters() if p.requires_grad and n.startswith(backbone_prefixes)
+    ]
+    head_params = [
+        p for n, p in model.named_parameters() if p.requires_grad and not n.startswith(backbone_prefixes)
+    ]
+    trainable = backbone_params + head_params
+    optimizer = torch.optim.AdamW(
+        [
+            {"params": backbone_params, "lr": args.lr * args.backbone_lr_mult, "mult": args.backbone_lr_mult, "is_backbone": True},
+            {"params": head_params, "lr": args.lr, "mult": 1.0, "is_backbone": False},
+        ],
+        lr=args.lr,
+        weight_decay=1e-2,
+    )
     total_steps = args.epochs * max(1, len(train_loader) // args.grad_accum)
     warmup_steps = max(80, int(0.04 * total_steps))
 
@@ -192,6 +212,15 @@ def main() -> None:
         writer = csv.DictWriter(handle, fieldnames=["epoch", "step", "train_loss", "val_sisdri_db", "val_presence_acc", "elapsed_min"])
         writer.writeheader()
         for epoch in range(1, args.epochs + 1):
+            if args.clean_warmup_epochs > 0 and epoch == args.clean_warmup_epochs + 1:
+                print(f"[curriculum] Switching from clean warmup -> {args.curriculum} at epoch {epoch}", flush=True)
+                train_ds, train_loader, val_loader = _build_loaders(args, curriculum=args.curriculum)
+                best_sisdri = -1e9
+            freeze_now = epoch <= args.freeze_backbone_epochs
+            if epoch == 1 and freeze_now:
+                print(f"[warmup] Holding pretrained TIGER backbone LR=0 for epochs 1..{args.freeze_backbone_epochs}", flush=True)
+            elif args.freeze_backbone_epochs > 0 and epoch == args.freeze_backbone_epochs + 1:
+                print(f"[warmup] Unfreezing pretrained TIGER backbone at epoch {epoch} (lr_mult={args.backbone_lr_mult})", flush=True)
             train_ds.set_epoch(epoch)
             model.train()
             optimizer.zero_grad(set_to_none=True)
@@ -219,10 +248,18 @@ def main() -> None:
                 n_b += 1
 
                 if b_idx % args.grad_accum == 0:
+                    if freeze_now:
+                        for p in backbone_params:
+                            p.grad = None
                     torch.nn.utils.clip_grad_norm_(trainable, 5.0)
                     lr = _cosine_lr(step, total_steps, warmup_steps, args.lr)
                     for pg in optimizer.param_groups:
-                        pg["lr"] = lr
+                        if freeze_now and pg["is_backbone"]:
+                            pg["lr"] = 0.0
+                            pg["weight_decay"] = 0.0
+                        else:
+                            pg["lr"] = lr * pg["mult"]
+                            pg["weight_decay"] = 1e-2
                     optimizer.step()
                     optimizer.zero_grad(set_to_none=True)
                     step += 1
