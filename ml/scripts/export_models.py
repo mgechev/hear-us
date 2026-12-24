@@ -18,8 +18,28 @@ from voicelock_ml.config import (
     STREAM_WINDOW_SAMPLES,
     StudentConfig,
 )
-from voicelock_ml.models.speaker_encoder import SpeakerExportWrapper
+from voicelock_ml.models.speaker_encoder import PretrainedCAMPPlusEncoder, SpeakerExportWrapper
 from voicelock_ml.models.student import StudentExportWrapper, VoiceLockStudent
+
+
+class CAMPPlusPromptAdapterWrapper(torch.nn.Module):
+    """Exports the lightweight trainable prompt adapter paired with frozen VoxCeleb2 CAM++."""
+
+    def __init__(self, encoder: PretrainedCAMPPlusEncoder) -> None:
+        super().__init__()
+        self.emb_adapter = encoder.emb_adapter
+        self.token_from_emb = encoder.token_from_emb
+        self.frame_encoder = encoder.frame_encoder
+        self.prompt_attn = encoder.prompt_attn
+
+    def forward(self, fbank: torch.Tensor, raw_emb: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        norm_raw = F.normalize(raw_emb, p=2, dim=-1)
+        emb = F.normalize(self.emb_adapter(norm_raw), p=2, dim=-1)
+        seq = self.frame_encoder(fbank)
+        weights = torch.softmax(self.prompt_attn(seq), dim=-1)
+        frame_tokens = torch.bmm(weights, seq.transpose(1, 2))
+        tokens = frame_tokens + self.token_from_emb(norm_raw).unsqueeze(1)
+        return emb, tokens
 
 
 def _dummy_student_inputs(cfg: StudentConfig) -> tuple[torch.Tensor, ...]:
@@ -63,6 +83,28 @@ def _export_student_onnx(student: VoiceLockStudent, out_dir: Path) -> Path:
 
 
 def _export_speaker_onnx(student: VoiceLockStudent, out_dir: Path) -> Path:
+    if isinstance(student.speaker_encoder, PretrainedCAMPPlusEncoder):
+        adapter = CAMPPlusPromptAdapterWrapper(student.speaker_encoder).eval().cpu()
+        dummy_fbank = torch.randn(1, 80, 401, dtype=torch.float32)
+        dummy_raw = F.normalize(torch.randn(1, 512, dtype=torch.float32), dim=-1)
+        adapter_path = out_dir / "voicelock_prompt_adapter_fp32.onnx"
+        torch.onnx.export(
+            adapter,
+            (dummy_fbank, dummy_raw),
+            str(adapter_path),
+            input_names=["log_mel_80", "campp_emb_512"],
+            output_names=["speaker_emb", "prompt_tokens"],
+            opset_version=17,
+            do_constant_folding=True,
+            dynamo=False,
+        )
+        from huggingface_hub import hf_hub_download
+
+        campp_src = hf_hub_download("Wespeaker/wespeaker-voxceleb-campplus", "voxceleb_CAM++.onnx")
+        campp_dst = out_dir / "voicelock_speaker_fp32.onnx"
+        campp_dst.write_bytes(Path(campp_src).read_bytes())
+        return campp_dst
+
     encoder = SpeakerExportWrapper(student.speaker_encoder).eval().cpu()
     dummy_fbank = torch.randn(1, 80, 401, dtype=torch.float32)  # 4s @ 10ms hop
     onnx_path = out_dir / "voicelock_speaker_fp32.onnx"
@@ -106,8 +148,14 @@ def _export_coreml(student: VoiceLockStudent, out_dir: Path) -> Path | None:
         pkg_path = out_dir / "VoiceLockStudent.mlpackage"
         mlmodel.save(str(pkg_path))
 
-        spk_wrap = SpeakerExportWrapper(student.speaker_encoder).eval().cpu()
-        spk_ep = torch.export.export(spk_wrap, (torch.randn(1, 80, 401),)).run_decompositions({})
+        if isinstance(student.speaker_encoder, PretrainedCAMPPlusEncoder):
+            spk_wrap = CAMPPlusPromptAdapterWrapper(student.speaker_encoder).eval().cpu()
+            spk_ep = torch.export.export(
+                spk_wrap, (torch.randn(1, 80, 401), F.normalize(torch.randn(1, 512), dim=-1))
+            ).run_decompositions({})
+        else:
+            spk_wrap = SpeakerExportWrapper(student.speaker_encoder).eval().cpu()
+            spk_ep = torch.export.export(spk_wrap, (torch.randn(1, 80, 401),)).run_decompositions({})
         spk_ml = ct.convert(
             spk_ep,
             outputs=[
