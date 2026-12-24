@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import torch
+from torch import nn
 from torch.utils.data import DataLoader
 
 from voicelock_ml.data.dataset import DynamicTSEDataset
@@ -96,6 +97,11 @@ def _validate(model: VoiceLockTIGER, loader: DataLoader, device: torch.device, u
     }
 
 
+def _clean_state_dict(model: nn.Module) -> dict[str, torch.Tensor]:
+    """Strip torch.compile '_orig_mod.' prefixes so checkpoints load cleanly in eager/export mode."""
+    return {k.replace("._orig_mod.", "."): v for k, v in model.state_dict().items()}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train/Distill warm-started VoiceLock-TIGER.")
     parser.add_argument("--mode", choices=["teacher", "distill"], required=True)
@@ -119,11 +125,16 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=5e-4)
     parser.add_argument("--num-workers", type=int, default=8)
     parser.add_argument("--max-minutes", type=float, default=600.0)
+    parser.add_argument("--log-every", type=int, default=200)
+    parser.add_argument("--compile", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
+        torch.set_float32_matmul_precision("high")
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
 
     tiger_repo = "JusperLee/TIGER-speech-small" if args.mode == "distill" else "JusperLee/TIGER-speech"
@@ -140,6 +151,10 @@ def main() -> None:
         ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
         model.load_state_dict(ckpt["model"], strict=False)
         print(f"[resume] Loaded {args.resume}", flush=True)
+
+    if args.compile and device.type == "cuda":
+        model.blocks = nn.ModuleList([torch.compile(b) for b in model.blocks])
+        print("[compile] Compiled TIGER blocks with torch.compile", flush=True)
 
     teacher = None
     if args.mode == "distill":
@@ -212,6 +227,14 @@ def main() -> None:
                     optimizer.zero_grad(set_to_none=True)
                     step += 1
 
+                if args.log_every > 0 and b_idx % args.log_every == 0:
+                    elapsed_min = (time.monotonic() - t0) / 60.0
+                    print(
+                        f"  [ep {epoch:02d} batch {b_idx}/{len(train_loader)}] "
+                        f"loss={running / n_b:.3f} | {elapsed_min:.1f}m",
+                        flush=True,
+                    )
+
                 if (time.monotonic() - t0) / 60.0 >= args.max_minutes:
                     break
 
@@ -236,7 +259,7 @@ def main() -> None:
             )
             handle.flush()
 
-            payload = {"model": model.state_dict(), "config": cfg, "best_sisdri_db": best_sisdri, "arch": "tiger"}
+            payload = {"model": _clean_state_dict(model), "config": cfg, "best_sisdri_db": best_sisdri, "arch": "tiger"}
             torch.save(payload, args.out_dir / f"tiger_{args.mode}_last.pt")
             if val_stats["val_sisdri_db"] > best_sisdri:
                 best_sisdri = val_stats["val_sisdri_db"]
