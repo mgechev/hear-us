@@ -14,8 +14,8 @@
 
 | Metric | Value |
 | :--- | :---: |
-| **Total GPU + Storage Spend to Date** | **\$7.44** |
-| **Remaining Default Budget** | **\$42.56** |
+| **Total GPU + Storage Spend to Date** | **\$8.86** |
+| **Remaining Default Budget** | **\$41.14** |
 | **Active Paid Cloud Resources** | Pod `oubff5tu06hyif` (`NVIDIA GeForce RTX 4090`, `EUR-IS-2`, \$0.89/hr + 120GB vol) — started `2026-12-23T19:21:33Z` |
 
 ## Session Ledger

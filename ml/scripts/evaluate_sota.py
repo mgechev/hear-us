@@ -24,12 +24,17 @@ from voicelock_ml.eval.metrics import (
 )
 from voicelock_ml.models.student import VoiceLockStudent
 from voicelock_ml.models.teacher import VoiceLockTeacher
+from voicelock_ml.models.voicelock_tiger import VoiceLockTIGER, VoiceLockTIGERConfig
 from voicelock_ml.streaming.ola import ChunkedOverlapAddEngine
 
 
 def _load_model(arch: str, ckpt_path: Path, device: torch.device) -> torch.nn.Module:
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    if arch == "teacher":
+    if arch == "tiger" or ckpt.get("arch") == "tiger":
+        raw_cfg = ckpt.get("config") or VoiceLockTIGERConfig(pretrained_tiger_repo=None)
+        cfg = VoiceLockTIGERConfig(**{**raw_cfg.__dict__, "pretrained_tiger_repo": None, "gradient_checkpointing": False})
+        model = VoiceLockTIGER(cfg)
+    elif arch == "teacher":
         model = VoiceLockTeacher(ckpt.get("config") or TeacherConfig())
     else:
         model = VoiceLockStudent(ckpt.get("config") or StudentConfig())
@@ -91,7 +96,7 @@ def _infer_clip(model, item: dict, device: torch.device, use_neg: bool, streamin
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate VoiceLock model on held-out benchmarks.")
-    parser.add_argument("--arch", choices=["teacher", "student"], required=True)
+    parser.add_argument("--arch", choices=["teacher", "student", "tiger"], required=True)
     parser.add_argument("--ckpt", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--disable-neg-prompt", action="store_true")

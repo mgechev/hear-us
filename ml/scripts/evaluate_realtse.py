@@ -17,6 +17,7 @@ from voicelock_ml.data.mixer import load_audio_mono
 from voicelock_ml.eval.metrics import compute_word_error_rate
 from voicelock_ml.models.student import VoiceLockStudent
 from voicelock_ml.models.teacher import VoiceLockTeacher
+from voicelock_ml.models.voicelock_tiger import VoiceLockTIGER, VoiceLockTIGERConfig
 from voicelock_ml.streaming.ola import ChunkedOverlapAddEngine
 
 
@@ -27,18 +28,21 @@ def _find_wav(root: Path, stem: str) -> Path | None:
 
 def _load_model(arch: str, ckpt_path: Path, device: torch.device) -> torch.nn.Module:
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    model = (
-        VoiceLockTeacher(ckpt.get("config") or TeacherConfig())
-        if arch == "teacher"
-        else VoiceLockStudent(ckpt.get("config") or StudentConfig())
-    )
+    if arch == "tiger" or ckpt.get("arch") == "tiger":
+        raw_cfg = ckpt.get("config") or VoiceLockTIGERConfig(pretrained_tiger_repo=None)
+        cfg = VoiceLockTIGERConfig(**{**raw_cfg.__dict__, "pretrained_tiger_repo": None, "gradient_checkpointing": False})
+        model = VoiceLockTIGER(cfg)
+    elif arch == "teacher":
+        model = VoiceLockTeacher(ckpt.get("config") or TeacherConfig())
+    else:
+        model = VoiceLockStudent(ckpt.get("config") or StudentConfig())
     model.load_state_dict(ckpt["model"], strict=False)
     return model.to(device).eval()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate VoiceLock on REAL-TSE DEV split.")
-    parser.add_argument("--arch", choices=["teacher", "student"], required=True)
+    parser.add_argument("--arch", choices=["teacher", "student", "tiger"], required=True)
     parser.add_argument("--ckpt", type=Path, required=True)
     parser.add_argument("--realtse-root", type=Path, required=True)
     parser.add_argument("--corpora", nargs="+", default=["AMI", "CHiME6", "DipCo"])

@@ -10,6 +10,7 @@ from voicelock_ml.losses.distillation import VoiceLockDistillationLoss
 from voicelock_ml.models.cfm_refiner import OneStepCFMRefiner
 from voicelock_ml.models.student import VoiceLockStudent
 from voicelock_ml.models.teacher import VoiceLockTeacher
+from voicelock_ml.models.voicelock_tiger import VoiceLockTIGER, VoiceLockTIGERConfig
 
 
 def _dummy_batch(bsz: int = 2, mix_len: int = 16_000, enroll_len: int = 16_000) -> dict[str, torch.Tensor]:
@@ -89,3 +90,28 @@ def test_cfm_refiner_one_step_is_identity_at_init_and_trains() -> None:
     assert torch.isfinite(loss)
     loss.backward()
     assert refiner.head.weight.grad is not None
+
+
+def test_voicelock_tiger_forward_backward_with_usef_conditioning() -> None:
+    cfg = VoiceLockTIGERConfig(
+        num_blocks=2,
+        use_wavlm=False,
+        use_pretrained_campp=False,
+        pretrained_tiger_repo=None,
+    )
+    model = VoiceLockTIGER(cfg)
+    batch = _dummy_batch(bsz=2)
+    out = model(
+        batch["mixture"], batch["pos_enrolls"], batch["pos_mask"],
+        batch["neg_enrolls"], batch["neg_mask"], batch["cand_enrolls"],
+    )
+    assert out.isolated_wav.shape == batch["mixture"].shape
+    assert out.residual_wav.shape == batch["mixture"].shape
+    assert out.presence_logits is not None and out.presence_logits.shape == (2, 4)
+
+    loss, _ = VoiceLockTeacherLoss(LossWeights(wavlm_perceptual=0.0))(
+        out, batch, speaker_encoder=model.speaker_encoder
+    )
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
