@@ -196,8 +196,9 @@ def main() -> None:
     mr_stft = MultiResolutionComplexSTFTLoss().to(device)
     trainable = [p for p in student.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=1e-2)
-    total_steps = args.epochs * (len(train_loader) + (len(kd_loader) if kd_loader else 0))
+    total_steps = args.epochs * len(train_loader)
     warmup_steps = max(200, int(0.05 * total_steps))
+    kd_iter = iter(kd_loader) if kd_loader is not None else None
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
@@ -209,14 +210,14 @@ def main() -> None:
         writer.writeheader()
         for epoch in range(1, args.epochs + 1):
             if args.clean_warmup_epochs > 0 and epoch == args.clean_warmup_epochs + 1:
-                print(f"[curriculum] Switching Student clean warmup -> noisy + Teacher KD at epoch {epoch}", flush=True)
+                print(f"[curriculum] Switching Student clean warmup -> noisy + interleaved Teacher KD at epoch {epoch}", flush=True)
                 train_ds, train_loader, val_loader = _build_dynamic_loaders(args, "noisy")
                 best_sisdri = -1e9
             train_ds.set_epoch(epoch)
             student.train()
             running, n_b = 0.0, 0
 
-            for batch in train_loader:
+            for b_idx, batch in enumerate(train_loader, start=1):
                 b = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
                 optimizer.zero_grad(set_to_none=True)
                 with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
@@ -225,6 +226,26 @@ def main() -> None:
                         b["neg_enrolls"], b["neg_mask"], b["cand_enrolls"],
                     )
                     loss, _ = crit(out, b, speaker_encoder=student.speaker_encoder)
+
+                    # Interleave 10% Composite SOTA Teacher soft-target batches during noisy epochs (zero overfitting!)
+                    if kd_loader is not None and epoch > args.clean_warmup_epochs and b_idx % 10 == 0:
+                        try:
+                            kb = next(kd_iter)  # type: ignore[arg-type]
+                        except StopIteration:
+                            kd_iter = iter(kd_loader)
+                            kb = next(kd_iter)
+                        k = {key: val.to(device, non_blocking=True) for key, val in kb.items()}
+                        k_out = student(
+                            k["mixture"], k["pos_enrolls"], k["pos_mask"],
+                            k["neg_enrolls"], k["neg_mask"],
+                        )
+                        gt_s = (0.7 * si_sdr_loss(k_out.isolated_wav, k["target"]) + 0.3 * snr_loss(k_out.isolated_wav, k["target"])).mean()
+                        kd_s = (0.7 * si_sdr_loss(k_out.isolated_wav, k["teacher_iso"]) + 0.3 * snr_loss(k_out.isolated_wav, k["teacher_iso"])).mean()
+                        stft_l = 0.5 * mr_stft(k_out.isolated_wav, k["target"]).mean() + 0.5 * mr_stft(k_out.isolated_wav, k["teacher_iso"]).mean()
+                        res_l = mr_stft(k_out.residual_wav, k["teacher_res"]).mean()
+                        kd_loss = 0.5 * gt_s + 0.5 * kd_s + 2.0 * stft_l + 0.25 * res_l
+                        loss = loss + 0.5 * kd_loss
+
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(trainable, 5.0)
                 lr = _cosine_lr(step, total_steps, warmup_steps, args.lr)
@@ -236,31 +257,6 @@ def main() -> None:
                 n_b += 1
                 if (time.monotonic() - t0) / 60.0 >= args.max_minutes:
                     break
-
-            # Run SOTA Teacher soft-target distillation pass every noisy epoch!
-            if kd_loader is not None and epoch > args.clean_warmup_epochs and (time.monotonic() - t0) / 60.0 < args.max_minutes:
-                for kb in kd_loader:
-                    k = {key: val.to(device, non_blocking=True) for key, val in kb.items()}
-                    optimizer.zero_grad(set_to_none=True)
-                    with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
-                        out = student(
-                            k["mixture"], k["pos_enrolls"], k["pos_mask"],
-                            k["neg_enrolls"], k["neg_mask"],
-                        )
-                        gt_s = (0.7 * si_sdr_loss(out.isolated_wav, k["target"]) + 0.3 * snr_loss(out.isolated_wav, k["target"])).mean()
-                        kd_s = (0.7 * si_sdr_loss(out.isolated_wav, k["teacher_iso"]) + 0.3 * snr_loss(out.isolated_wav, k["teacher_iso"])).mean()
-                        stft_l = 0.5 * mr_stft(out.isolated_wav, k["target"]).mean() + 0.5 * mr_stft(out.isolated_wav, k["teacher_iso"]).mean()
-                        res_l = mr_stft(out.residual_wav, k["teacher_res"]).mean()
-                        loss = 0.5 * gt_s + 0.5 * kd_s + 2.0 * stft_l + 0.25 * res_l
-                    loss.backward()
-                    torch.nn.utils.clip_grad_norm_(trainable, 5.0)
-                    lr = _cosine_lr(step, total_steps, warmup_steps, args.lr)
-                    for pg in optimizer.param_groups:
-                        pg["lr"] = lr
-                    optimizer.step()
-                    step += 1
-                    running += float(loss.detach().item())
-                    n_b += 1
 
             val_stats = _validate(student, val_loader, device, use_bf16)
             elapsed_min = (time.monotonic() - t0) / 60.0
