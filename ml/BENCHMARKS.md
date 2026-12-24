@@ -9,6 +9,8 @@
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | Unprocessed Mixture | — | 0.00 (PESQ 1.07, ESTOI 0.367) | 0.00 (PESQ 1.07, ESTOI 0.337) | — | TBD | TBD | TBD | TBD | 0.00 (PESQ 1.13, ESTOI 0.258) | TBD | TBD | — |
 | Wiener Spectral Baseline | — | +0.28 (PESQ 1.07, ESTOI 0.374) | +0.31 (PESQ 1.07, ESTOI 0.345) | N/A | TBD | TBD | TBD | TBD | +0.13 (PESQ 1.10, ESTOI 0.263) | TBD | TBD | <0.01 |
+| SepFormer-WHAMR16k + CAM++ (0-shot) | 26.0M | +8.06 (med +10.32, PESQ 1.46, ESTOI 0.655) | +1.04 (PESQ 1.23, ESTOI 0.470) | N/A | TBD | 0.865 | 0.561 | TBD | -3.13 (PESQ 1.15, ESTOI 0.258) | TBD | TBD | Offline |
+| TIGER-speech + CAM++ (0-shot) | 0.82M | +6.20 (med +7.42, PESQ 1.21, ESTOI 0.492) | +6.36 (med +7.21, PESQ 1.18, ESTOI 0.493) | N/A | TBD | 0.799 | 0.612 | TBD | +3.05 (med +4.57, PESQ 1.16, ESTOI 0.339) | TBD | TBD | ~0.12 |
 | DeepFilterNet3 (Baseline) | ~2.3M | TBD | TBD | N/A | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
 | BSRNN-TSE / LookOnceToHear (Baseline) | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
 | **VoiceLock-Teacher (Stage 1)** | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | Offline |

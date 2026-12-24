@@ -30,7 +30,8 @@ def _cosine_lr(step: int, total_steps: int, warmup_steps: int, base_lr: float) -
 
 def _build_loaders(args: argparse.Namespace) -> tuple[DynamicTSEDataset, DataLoader, DataLoader]:
     aux = json.loads(args.aux_paths.read_text(encoding="utf-8")) if args.aux_paths else {}
-    cfg = stage1_config() if args.curriculum == "clean" else stage2_config()
+    base_cfg = stage1_config() if args.curriculum == "clean" else stage2_config()
+    cfg = base_cfg.__class__(**{**base_cfg.__dict__, "mix_sec": args.mix_sec, "enroll_sec": args.enroll_sec})
     train_gen = DynamicMixtureGenerator(
         load_manifest(args.train_manifest),
         noise_paths=aux.get("noises", {}).get("train", []),
@@ -109,9 +110,12 @@ def main() -> None:
     parser.add_argument("--use-wavlm", action="store_true")
     parser.add_argument("--wavlm-lora-rank", type=int, default=0)
     parser.add_argument("--epochs", type=int, default=45)
-    parser.add_argument("--train-samples-per-epoch", type=int, default=9600)
-    parser.add_argument("--val-samples", type=int, default=256)
-    parser.add_argument("--batch-size", type=int, default=12)
+    parser.add_argument("--train-samples-per-epoch", type=int, default=4800)
+    parser.add_argument("--val-samples", type=int, default=192)
+    parser.add_argument("--batch-size", type=int, default=6)
+    parser.add_argument("--grad-accum", type=int, default=2)
+    parser.add_argument("--mix-sec", type=float, default=3.0)
+    parser.add_argument("--enroll-sec", type=float, default=3.0)
     parser.add_argument("--lr", type=float, default=5e-4)
     parser.add_argument("--num-workers", type=int, default=8)
     parser.add_argument("--max-minutes", type=float, default=600.0)
@@ -160,8 +164,8 @@ def main() -> None:
 
     trainable = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=1e-2)
-    total_steps = args.epochs * len(train_loader)
-    warmup_steps = max(100, int(0.04 * total_steps))
+    total_steps = args.epochs * max(1, len(train_loader) // args.grad_accum)
+    warmup_steps = max(80, int(0.04 * total_steps))
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     csv_path = args.out_dir / f"tiger_{args.mode}_metrics.csv"
@@ -175,11 +179,11 @@ def main() -> None:
         for epoch in range(1, args.epochs + 1):
             train_ds.set_epoch(epoch)
             model.train()
+            optimizer.zero_grad(set_to_none=True)
             running = 0.0
             n_b = 0
-            for batch in train_loader:
+            for b_idx, batch in enumerate(train_loader, start=1):
                 b = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
-                optimizer.zero_grad(set_to_none=True)
                 with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                     out = model(
                         b["mixture"], b["pos_enrolls"], b["pos_mask"],
@@ -194,15 +198,20 @@ def main() -> None:
                         loss, _ = distill_crit(out, t_out, b)
                     else:
                         loss, _ = teacher_crit(out, b, speaker_encoder=model.speaker_encoder)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(trainable, 5.0)
-                lr = _cosine_lr(step, total_steps, warmup_steps, args.lr)
-                for pg in optimizer.param_groups:
-                    pg["lr"] = lr
-                optimizer.step()
-                step += 1
+                    loss_scaled = loss / float(args.grad_accum)
+                loss_scaled.backward()
                 running += float(loss.detach().item())
                 n_b += 1
+
+                if b_idx % args.grad_accum == 0:
+                    torch.nn.utils.clip_grad_norm_(trainable, 5.0)
+                    lr = _cosine_lr(step, total_steps, warmup_steps, args.lr)
+                    for pg in optimizer.param_groups:
+                        pg["lr"] = lr
+                    optimizer.step()
+                    optimizer.zero_grad(set_to_none=True)
+                    step += 1
+
                 if (time.monotonic() - t0) / 60.0 >= args.max_minutes:
                     break
 
