@@ -14,7 +14,7 @@ from voicelock_ml.models.heads import DualSpectralHead, SpeakerPresenceHead
 from voicelock_ml.models.prompt_utils import encode_candidate_embeddings, encode_prompt_bank
 from voicelock_ml.models.speaker_encoder import OnDeviceSpeakerEncoder, PretrainedCAMPPlusEncoder
 from voicelock_ml.models.stft import ComplexSTFT
-from voicelock_ml.models.tf_backbone import TFLocoformerBlock
+from voicelock_ml.models.tf_backbone import AxisAttentionBlock, TFLocoformerBlock
 from voicelock_ml.models.wavlm_adapter import WavLMAdapter
 
 
@@ -80,6 +80,13 @@ class VoiceLockTeacher(nn.Module):
             ]
         )
         self.spectral_head = DualSpectralHead(TEACHER_BAND_WIDTHS, self.cfg.emb_dim, audio.n_freq_bins)
+        self.presence_time_enc = AxisAttentionBlock(
+            emb_dim=self.cfg.emb_dim,
+            num_heads=self.cfg.num_heads,
+            ffn_dim=self.cfg.ffn_dim,
+            conv_kernel=self.cfg.conv_kernel,
+            dropout=self.cfg.dropout,
+        )
         self.presence_head = SpeakerPresenceHead(
             self.cfg.emb_dim, self.cfg.spk_emb_dim, self.cfg.num_heads
         )
@@ -146,7 +153,9 @@ class VoiceLockTeacher(nn.Module):
         presence_logits = None
         if cand_enrolls is not None:
             cand_embs = encode_candidate_embeddings(self.speaker_encoder, cand_enrolls)
-            presence_logits = self.presence_head(0.5 * (shared_feat + tf_feat), cand_embs)
+            # Encode unconditioned mixture time stream so ALL active speakers (target + interferers) remain visible
+            uncond_t = self.presence_time_enc(shared_feat.mean(dim=1))  # [B, T, D]
+            presence_logits = self.presence_head(uncond_t.unsqueeze(1), cand_embs)
 
         return VoiceLockOutput(
             isolated_wav=iso_wav,

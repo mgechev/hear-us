@@ -12,7 +12,7 @@ from voicelock_ml.models.prompt_utils import encode_candidate_embeddings, encode
 from voicelock_ml.models.speaker_encoder import OnDeviceSpeakerEncoder, PretrainedCAMPPlusEncoder
 from voicelock_ml.models.stft import ComplexSTFT
 from voicelock_ml.models.teacher import VoiceLockOutput
-from voicelock_ml.models.tf_backbone import TFLocoformerBlock
+from voicelock_ml.models.tf_backbone import AxisAttentionBlock, TFLocoformerBlock
 
 
 class VoiceLockStudent(nn.Module):
@@ -56,6 +56,14 @@ class VoiceLockStudent(nn.Module):
             ]
         )
         self.spectral_head = DualSpectralHead(STUDENT_BAND_WIDTHS, self.cfg.emb_dim, audio.n_freq_bins)
+        self.presence_time_enc = AxisAttentionBlock(
+            emb_dim=self.cfg.emb_dim,
+            num_heads=self.cfg.num_heads,
+            ffn_dim=self.cfg.ffn_dim,
+            conv_kernel=self.cfg.conv_kernel,
+            dropout=self.cfg.dropout,
+            lookahead_frames=self.cfg.lookahead_frames,
+        )
         self.presence_head = SpeakerPresenceHead(
             self.cfg.emb_dim, self.cfg.spk_emb_dim, self.cfg.num_heads
         )
@@ -82,7 +90,8 @@ class VoiceLockStudent(nn.Module):
                 tf_feat, pos_emb, neg_emb, pos_tokens, pos_token_mask, neg_tokens, neg_token_mask
             )
         iso_spec, res_spec = self.spectral_head(tf_feat, mix_spec)
-        presence_logits = self.presence_head(0.5 * (shared_feat + tf_feat), cand_embs)
+        uncond_t = self.presence_time_enc(shared_feat.mean(dim=1))
+        presence_logits = self.presence_head(uncond_t.unsqueeze(1), cand_embs)
         return iso_spec, res_spec, presence_logits, tf_feat.mean(dim=1)
 
     def forward(
