@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import torch
+from torch import nn
 from torch.utils.data import DataLoader
 
 from voicelock_ml.config import StudentConfig, TeacherConfig
@@ -59,6 +60,11 @@ def _validate(student: VoiceLockStudent, loader: DataLoader, device: torch.devic
     }
 
 
+def _clean_state_dict(model: nn.Module) -> dict[str, torch.Tensor]:
+    """Strip torch.compile '_orig_mod.' prefixes so checkpoints load cleanly in eager/export mode."""
+    return {k.replace("._orig_mod.", "."): v for k, v in model.state_dict().items()}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Distill VoiceLock-Teacher -> VoiceLock-Student.")
     parser.add_argument("--teacher-ckpt", type=Path, required=True)
@@ -66,18 +72,25 @@ def main() -> None:
     parser.add_argument("--val-manifest", type=Path, required=True)
     parser.add_argument("--aux-paths", type=Path, default=None)
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument("--epochs", type=int, default=20)
-    parser.add_argument("--train-samples-per-epoch", type=int, default=8000)
+    parser.add_argument("--epochs", type=int, default=40)
+    parser.add_argument("--train-samples-per-epoch", type=int, default=6400)
     parser.add_argument("--val-samples", type=int, default=256)
-    parser.add_argument("--batch-size", type=int, default=8)
-    parser.add_argument("--lr", type=float, default=6e-4)
-    parser.add_argument("--num-workers", type=int, default=4)
-    parser.add_argument("--max-minutes", type=float, default=300.0)
+    parser.add_argument("--batch-size", type=int, default=12)
+    parser.add_argument("--mix-sec", type=float, default=3.0)
+    parser.add_argument("--enroll-sec", type=float, default=3.0)
+    parser.add_argument("--lr", type=float, default=7e-4)
+    parser.add_argument("--num-workers", type=int, default=8)
+    parser.add_argument("--log-every", type=int, default=200)
+    parser.add_argument("--compile", action="store_true")
+    parser.add_argument("--max-minutes", type=float, default=360.0)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
+        torch.set_float32_matmul_precision("high")
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
 
     ckpt = torch.load(args.teacher_ckpt, map_location="cpu", weights_only=False)
@@ -102,29 +115,52 @@ def main() -> None:
         use_pretrained_campp=getattr(t_cfg, "use_pretrained_campp", False),
     )
     student = VoiceLockStudent(s_cfg).to(device)
-    n_params = sum(p.numel() for p in student.parameters())
-    print(f"[distill] Student params={n_params/1e6:.2f}M (FP16 ~{n_params*2/1e6:.1f} MB)")
+    if args.compile and device.type == "cuda":
+        teacher.blocks = nn.ModuleList([torch.compile(b) for b in teacher.blocks])
+        student.blocks = nn.ModuleList([torch.compile(b) for b in student.blocks])
+        print("[compile] Compiled Teacher & Student blocks with torch.compile", flush=True)
+    n_params = sum(p.numel() for p in student.parameters() if p.requires_grad)
+    print(f"[distill] Student trainable_params={n_params/1e6:.2f}M (FP16 ~{n_params*2/1e6:.1f} MB)", flush=True)
 
     aux = json.loads(args.aux_paths.read_text(encoding="utf-8")) if args.aux_paths else {}
+    base_cfg = stage2_config()
+    mcfg = base_cfg.__class__(**{**base_cfg.__dict__, "mix_sec": args.mix_sec, "enroll_sec": args.enroll_sec})
     train_gen = DynamicMixtureGenerator(
         load_manifest(args.train_manifest),
         noise_paths=aux.get("noises", {}).get("train", []),
         rir_paths=aux.get("rirs", {}).get("train", []),
-        config=stage2_config(),
+        config=mcfg,
     )
     val_gen = DynamicMixtureGenerator(
         load_manifest(args.val_manifest),
         noise_paths=aux.get("noises", {}).get("val", []),
         rir_paths=aux.get("rirs", {}).get("val", []),
-        config=stage2_config(),
+        config=mcfg,
     )
     train_ds = DynamicTSEDataset(train_gen, epoch_size=args.train_samples_per_epoch, base_seed=args.seed)
     val_ds = DynamicTSEDataset(val_gen, epoch_size=args.val_samples, base_seed=args.seed + 777, deterministic=True)
-    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
-    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=max(1, args.num_workers // 2), pin_memory=True)
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=args.batch_size,
+        shuffle=True,
+        num_workers=args.num_workers,
+        pin_memory=True,
+        drop_last=True,
+        persistent_workers=(args.num_workers > 0),
+        prefetch_factor=4 if args.num_workers > 0 else None,
+    )
+    val_loader = DataLoader(
+        val_ds,
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=max(1, args.num_workers // 2),
+        pin_memory=True,
+        persistent_workers=(args.num_workers > 0),
+    )
 
     criterion = VoiceLockDistillationLoss()
-    optimizer = torch.optim.AdamW(student.parameters(), lr=args.lr, weight_decay=1e-2)
+    trainable = [p for p in student.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=1e-2)
     total_steps = args.epochs * len(train_loader)
     warmup = max(100, int(0.05 * total_steps))
 
@@ -141,7 +177,7 @@ def main() -> None:
             student.train()
             running = 0.0
             n_b = 0
-            for batch in train_loader:
+            for b_idx, batch in enumerate(train_loader, start=1):
                 b = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
                 with torch.no_grad(), torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                     t_out = teacher(
@@ -156,7 +192,7 @@ def main() -> None:
                     )
                     loss, _ = criterion(s_out, t_out, b)
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(student.parameters(), 5.0)
+                torch.nn.utils.clip_grad_norm_(trainable, 5.0)
                 lr = _cosine_lr(step, total_steps, warmup, args.lr)
                 for pg in optimizer.param_groups:
                     pg["lr"] = lr
@@ -164,6 +200,12 @@ def main() -> None:
                 step += 1
                 running += float(loss.detach().item())
                 n_b += 1
+                if args.log_every > 0 and b_idx % args.log_every == 0:
+                    print(
+                        f"  [distill ep {epoch:02d} batch {b_idx}/{len(train_loader)}] "
+                        f"loss={running / n_b:.3f} | {(time.monotonic() - t0)/60.0:.1f}m",
+                        flush=True,
+                    )
                 if (time.monotonic() - t0) / 60.0 >= args.max_minutes:
                     break
 
@@ -173,7 +215,8 @@ def main() -> None:
             print(
                 f"[distill] ep {epoch:02d}/{args.epochs} | loss={avg_loss:.3f} "
                 f"| val_SI-SDRi={val_stats['val_sisdri_db']:+.2f} dB "
-                f"| pres_acc={val_stats['val_presence_acc']*100:.1f}% | {elapsed_min:.1f}m"
+                f"| pres_acc={val_stats['val_presence_acc']*100:.1f}% | {elapsed_min:.1f}m",
+                flush=True,
             )
             writer.writerow(
                 {
@@ -186,7 +229,7 @@ def main() -> None:
                 }
             )
             f.flush()
-            payload = {"model": student.state_dict(), "config": s_cfg, "best_sisdri_db": best_sisdri}
+            payload = {"model": _clean_state_dict(student), "config": s_cfg, "best_sisdri_db": best_sisdri, "arch": "student"}
             torch.save(payload, args.out_dir / "student_last.pt")
             if val_stats["val_sisdri_db"] > best_sisdri:
                 best_sisdri = val_stats["val_sisdri_db"]
