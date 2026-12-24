@@ -74,7 +74,18 @@ def stage1_config() -> CurriculumStageConfig:
 
 def stage2_config() -> CurriculumStageConfig:
     """Stage 2: Noisy + reverberant + Pos/Neg enrollment + k in {0..3} multi-target."""
-    return CurriculumStageConfig(stage=2)
+    return CurriculumStageConfig(
+        stage=2,
+        target_k_probs=(0.12, 0.63, 0.20, 0.05),
+        min_interferers=1,
+        max_interferers=2,
+        noise_prob=0.80,
+        rir_prob=0.60,
+        noisy_enroll_prob=0.45,
+        neg_prompt_prob=0.55,
+        mic_eq_prob=0.0,  # Avoid unaligned IIR phase shift against phase-sensitive SNR target
+        snr_db_range=(-2.0, 15.0),
+    )
 
 
 class DynamicMixtureGenerator:
@@ -152,13 +163,16 @@ class DynamicMixtureGenerator:
             return aligned, aligned
         return convolve_rir(aligned, rir)
 
-    def _scale_to_sir(self, track: np.ndarray, ref_rms: float, rng: np.random.Generator) -> np.ndarray:
-        cur = rms(track)
+    def _scale_pair_to_sir(
+        self, rev: np.ndarray, early: np.ndarray, ref_rms: float, rng: np.random.Generator
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Apply ONE shared SIR gain to both reverberant and early-target tracks so amplitudes match."""
+        cur = rms(rev)
         if cur < 1e-7:
-            return track
+            return rev, early
         sir_db = float(rng.uniform(*self._cfg.sir_db_range))
         gain = (ref_rms * (10.0 ** (sir_db / 20.0))) / cur
-        return (track * gain).astype(np.float32)
+        return (rev * gain).astype(np.float32), (early * gain).astype(np.float32)
 
     def _build_enrollment(
         self,
@@ -205,8 +219,9 @@ class DynamicMixtureGenerator:
             raw_m, raw_e = self._sample_pair(spk, rng)
             intf_pool.append(raw_e)
             rev, early = self._prepare_track(raw_m, mix_len, rng, use_rir)
-            mix_buf += self._scale_to_sir(rev, ref_rms, rng)
-            residual_buf += self._scale_to_sir(early, ref_rms, rng)
+            rev_s, early_s = self._scale_pair_to_sir(rev, early, ref_rms, rng)
+            mix_buf += rev_s
+            residual_buf += early_s
             active.add(spk)
 
         for idx, spk in enumerate(pos_spks[: cfg.max_pos_targets]):
@@ -215,8 +230,9 @@ class DynamicMixtureGenerator:
             pos_mask[idx] = 1.0
             if k_targets > 0:
                 rev, early = self._prepare_track(raw_m, mix_len, rng, use_rir)
-                mix_buf += self._scale_to_sir(rev, ref_rms, rng)
-                target_buf += self._scale_to_sir(early, ref_rms, rng)
+                rev_s, early_s = self._scale_pair_to_sir(rev, early, ref_rms, rng)
+                mix_buf += rev_s
+                target_buf += early_s
                 active.add(spk)
 
         if intf_pool and rng.random() < cfg.neg_prompt_prob:
@@ -253,7 +269,10 @@ class DynamicMixtureGenerator:
         if rng.random() < cfg.mic_eq_prob:
             mix_buf = apply_mic_eq_coloration(mix_buf, rng)
         if cfg.stage >= 2:
-            mix_buf = apply_gain_and_soft_clip(mix_buf, rng)
+            gain = 10.0 ** (rng.uniform(-6.0, 3.0) / 20.0)
+            mix_buf = (mix_buf * gain).astype(np.float32)
+            target_buf = (target_buf * gain).astype(np.float32)
+            residual_buf = (residual_buf * gain).astype(np.float32)
 
         peak = max(float(np.max(np.abs(mix_buf))), float(np.max(np.abs(target_buf))), 1e-6)
         scale = 0.9 / peak if peak > 0.9 else 1.0

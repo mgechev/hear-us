@@ -183,6 +183,14 @@ class PretrainedCAMPPlusEncoder(nn.Module):
         )
         self.prompt_attn = nn.Conv1d(prompt_dim, prompt_frames, kernel_size=1)
 
+    def embed_frozen(self, wav: torch.Tensor) -> torch.Tensor:
+        """Differentiable L2-normalized 512-dim embedding from frozen VoxCeleb2 CAM++ (zero cone collapse)."""
+        self.campp.eval()
+        fbank = self.fbank(wav)
+        raw_out = self.campp(fbank.transpose(1, 2).float())
+        raw_emb = raw_out[-1] if isinstance(raw_out, tuple) else raw_out
+        return F.normalize(raw_emb, p=2, dim=-1)
+
     def forward_fbank(self, fbank: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Extract frozen VoxCeleb2 embedding [B, D_spk] and fused prompt tokens [B, T_p, D_p]."""
         self.campp.eval()

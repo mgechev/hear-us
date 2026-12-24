@@ -51,12 +51,20 @@ def _transcribe(whisper_model, wav: np.ndarray, language: str) -> str:
 
 
 @torch.no_grad()
+def _embed_for_id(model, wav: torch.Tensor) -> torch.Tensor:
+    embed_fn = getattr(model.speaker_encoder, "embed_frozen", None)
+    if callable(embed_fn):
+        return embed_fn(wav)
+    emb, _ = model.speaker_encoder(wav)
+    return emb
+
+
+@torch.no_grad()
 def _build_gallery_embeddings(model, gallery: dict[str, str], device: torch.device) -> dict[str, torch.Tensor]:
     out: dict[str, torch.Tensor] = {}
     for spk, path in gallery.items():
         wav = torch.from_numpy(load_audio_mono(path, SAMPLE_RATE)[: 4 * SAMPLE_RATE]).unsqueeze(0).to(device)
-        emb, _ = model.speaker_encoder(wav)
-        out[spk] = emb.squeeze(0)
+        out[spk] = _embed_for_id(model, wav).squeeze(0)
     return out
 
 
@@ -130,8 +138,8 @@ def main() -> None:
             f1s.append(compute_timing_f1(est, tgt))
 
             with torch.no_grad():
-                est_e, _ = model.speaker_encoder(torch.from_numpy(est).unsqueeze(0).to(device))
-                tgt_e, _ = model.speaker_encoder(torch.from_numpy(tgt).unsqueeze(0).to(device))
+                est_e = _embed_for_id(model, torch.from_numpy(est).unsqueeze(0).to(device))
+                tgt_e = _embed_for_id(model, torch.from_numpy(tgt).unsqueeze(0).to(device))
                 spk_sims.append(float(F.cosine_similarity(est_e, tgt_e).item()))
                 if gallery_embs and item["target_speaker_id"] in gallery_embs:
                     best_spk = max(

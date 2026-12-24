@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from voicelock_ml.losses.mr_stft import MultiResolutionComplexSTFTLoss
-from voicelock_ml.losses.sisdr import si_sdr_loss, silence_suppression_loss
+from voicelock_ml.losses.sisdr import silence_suppression_loss, snr_loss
 from voicelock_ml.models.teacher import VoiceLockOutput
 
 
@@ -73,7 +73,7 @@ class VoiceLockTeacherLoss(nn.Module):
         n_pres = present.sum().clamp_min(1.0)
         n_abs = absent.sum().clamp_min(1.0)
 
-        sisdr_term = (si_sdr_loss(output.isolated_wav, target) * present).sum() / n_pres
+        sisdr_term = (snr_loss(output.isolated_wav, target) * present).sum() / n_pres
         stft_term = (self.mr_stft(output.isolated_wav, target) * present).sum() / n_pres
         sil_term = (silence_suppression_loss(output.isolated_wav, mixture) * absent).sum() / n_abs
 
@@ -121,9 +121,15 @@ class VoiceLockTeacherLoss(nn.Module):
     ) -> torch.Tensor:
         if speaker_encoder is None or float(present.sum().item()) < 0.5:
             return est.new_zeros(())
-        est_emb, _ = speaker_encoder(est)
-        with torch.no_grad():
-            tgt_emb, _ = speaker_encoder(target)
+        embed_fn = getattr(speaker_encoder, "embed_frozen", None)
+        if callable(embed_fn):
+            est_emb = embed_fn(est)
+            with torch.no_grad():
+                tgt_emb = embed_fn(target)
+        else:
+            est_emb, _ = speaker_encoder(est)
+            with torch.no_grad():
+                tgt_emb, _ = speaker_encoder(target)
         cos_dist = 1.0 - F.cosine_similarity(est_emb, tgt_emb, dim=-1)
         return (cos_dist * present).sum() / present.sum().clamp_min(1.0)
 
