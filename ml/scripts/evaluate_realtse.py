@@ -101,8 +101,13 @@ def main() -> None:
                             torch.from_numpy(w).unsqueeze(0).to(device), pos_e, pos_m, neg_e, neg_m
                         ).isolated_wav.squeeze(0).cpu().numpy(),
                     )
-                    est_e, _ = model.speaker_encoder(torch.from_numpy(est[: 8 * SAMPLE_RATE]).unsqueeze(0).to(device))
-                    ref_e, _ = model.speaker_encoder(torch.from_numpy(enr_wav).unsqueeze(0).to(device))
+                    embed_fn = getattr(model.speaker_encoder, "embed_frozen", None)
+                    if callable(embed_fn):
+                        est_e = embed_fn(torch.from_numpy(est[: 8 * SAMPLE_RATE]).unsqueeze(0).to(device))
+                        ref_e = embed_fn(torch.from_numpy(enr_wav).unsqueeze(0).to(device))
+                    else:
+                        est_e, _ = model.speaker_encoder(torch.from_numpy(est[: 8 * SAMPLE_RATE]).unsqueeze(0).to(device))
+                        ref_e, _ = model.speaker_encoder(torch.from_numpy(enr_wav).unsqueeze(0).to(device))
                     spk_sims.append(float(F.cosine_similarity(est_e, ref_e).item()))
 
                 lang = row.get("language", "en").strip() or "en"

@@ -268,17 +268,18 @@ class VoiceLockTIGER(nn.Module):
         iso_bands, res_bands = [], []
         offset = 0
         for idx, (bw, head) in enumerate(zip(self.band_widths, self.mask)):
-            raw = head(feat[:, idx]).reshape(bsz, 2, 2, 2, bw, t_len)
-            gated = raw[:, 0] * torch.sigmoid(raw[:, 1])  # [B, 2(RI), 2(K), bw, T]
-            mr, mi = gated[:, 0], gated[:, 1]
+            # Keep tensor rank <= 5 for CoreML MIL compatibility: [B, 2(gate), 4(RI*K), bw, T]
+            raw = head(feat[:, idx]).reshape(bsz, 2, 4, bw, t_len)
+            gated = raw[:, 0] * torch.sigmoid(raw[:, 1])
+            mr0, mr1, mi0, mi1 = gated[:, 0], gated[:, 1], gated[:, 2], gated[:, 3]
             mix_r = mix_spec_ri[:, 0, offset : offset + bw, :]
             mix_i = mix_spec_ri[:, 1, offset : offset + bw, :]
 
             # Slot 0 = isolated target, Slot 1 = residual speech (unconstrained for denoising + k=0 silence!)
-            iso_r = mix_r * mr[:, 0] - mix_i * mi[:, 0]
-            iso_i = mix_r * mi[:, 0] + mix_i * mr[:, 0]
-            res_r = mix_r * mr[:, 1] - mix_i * mi[:, 1]
-            res_i = mix_r * mi[:, 1] + mix_i * mr[:, 1]
+            iso_r = mix_r * mr0 - mix_i * mi0
+            iso_i = mix_r * mi0 + mix_i * mr0
+            res_r = mix_r * mr1 - mix_i * mi1
+            res_i = mix_r * mi1 + mix_i * mr1
             iso_bands.append(torch.stack([iso_r, iso_i], dim=1))
             res_bands.append(torch.stack([res_r, res_i], dim=1))
             offset += bw

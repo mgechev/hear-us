@@ -20,6 +20,7 @@ from voicelock_ml.losses.distillation import VoiceLockDistillationLoss
 from voicelock_ml.losses.sisdr import si_sdr
 from voicelock_ml.models.student import VoiceLockStudent
 from voicelock_ml.models.teacher import VoiceLockTeacher
+from voicelock_ml.models.voicelock_tiger import VoiceLockTIGER, VoiceLockTIGERConfig
 
 
 def _cosine_lr(step: int, total_steps: int, warmup: int, base_lr: float) -> float:
@@ -80,15 +81,24 @@ def main() -> None:
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
 
     ckpt = torch.load(args.teacher_ckpt, map_location="cpu", weights_only=False)
-    t_cfg = ckpt.get("config") or TeacherConfig()
-    teacher = VoiceLockTeacher(t_cfg).to(device)
+    if ckpt.get("arch") == "tiger":
+        raw_cfg = ckpt.get("config") or VoiceLockTIGERConfig(pretrained_tiger_repo=None)
+        t_cfg = VoiceLockTIGERConfig(
+            **{**raw_cfg.__dict__, "pretrained_tiger_repo": None, "gradient_checkpointing": False}
+        )
+        teacher = VoiceLockTIGER(t_cfg).to(device)
+        t_emb_dim = t_cfg.teacher_emb_dim
+    else:
+        t_cfg = ckpt.get("config") or TeacherConfig()
+        teacher = VoiceLockTeacher(t_cfg).to(device)
+        t_emb_dim = t_cfg.emb_dim
     teacher.load_state_dict(ckpt["model"], strict=False)
     teacher.eval()
     for p in teacher.parameters():
         p.requires_grad = False
 
     s_cfg = StudentConfig(
-        teacher_emb_dim=t_cfg.emb_dim,
+        teacher_emb_dim=t_emb_dim,
         use_pretrained_campp=getattr(t_cfg, "use_pretrained_campp", False),
     )
     student = VoiceLockStudent(s_cfg).to(device)

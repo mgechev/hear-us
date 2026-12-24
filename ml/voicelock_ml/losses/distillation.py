@@ -87,7 +87,13 @@ class VoiceLockDistillationLoss(nn.Module):
             student_out.residual_wav, teacher_out.residual_wav.detach()
         ).mean()
 
-        feat_loss = F.mse_loss(student_out.tf_features, teacher_out.tf_features.detach())
+        t_feat = teacher_out.tf_features.detach()
+        s_feat = student_out.tf_features
+        if t_feat.shape[1] != s_feat.shape[1]:
+            t_feat = F.interpolate(
+                t_feat.transpose(1, 2), size=s_feat.shape[1], mode="linear", align_corners=False
+            ).transpose(1, 2)
+        feat_loss = F.mse_loss(s_feat, t_feat)
         pres_loss = self._presence_distill(
             student_out.presence_logits, teacher_out.presence_logits, batch.get("cand_labels")
         )
