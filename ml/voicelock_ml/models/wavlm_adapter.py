@@ -27,14 +27,17 @@ class LoRALinear(nn.Module):
 
 
 def inject_wavlm_lora(wavlm: nn.Module, rank: int, top_layers: int) -> None:
-    """Attach rank-r LoRA to q_proj and v_proj of the top N WavLM encoder layers."""
+    """Attach rank-r LoRA to FFN dense projections of the top N WavLM encoder layers."""
     if rank <= 0:
         return
     layers = getattr(wavlm.encoder, "layers", [])
     for layer in layers[-top_layers:]:
-        attn = layer.attention
-        attn.q_proj = LoRALinear(attn.q_proj, rank=rank)
-        attn.v_proj = LoRALinear(attn.v_proj, rank=rank)
+        layer.feed_forward.intermediate_dense = LoRALinear(
+            layer.feed_forward.intermediate_dense, rank=rank
+        )
+        layer.feed_forward.output_dense = LoRALinear(
+            layer.feed_forward.output_dense, rank=rank
+        )
 
 
 class WavLMAdapter(nn.Module):
@@ -52,6 +55,9 @@ class WavLMAdapter(nn.Module):
         from transformers import WavLMModel
 
         self.wavlm = WavLMModel.from_pretrained(model_name)
+        self.wavlm.config.layerdrop = 0.0
+        self.wavlm.config.mask_time_prob = 0.0
+        self.wavlm.config.mask_feature_prob = 0.0
         hidden_size = int(self.wavlm.config.hidden_size)
         num_layers = int(self.wavlm.config.num_hidden_layers) + 1
 
