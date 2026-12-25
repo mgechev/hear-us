@@ -212,11 +212,17 @@ def main() -> None:
     parser.add_argument("--aux-paths", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--resume", type=Path, default=None)
+    parser.add_argument("--emb-dim", type=int, default=128)
+    parser.add_argument("--num-blocks", type=int, default=6)
+    parser.add_argument("--ffn-dim", type=int, default=256)
+    parser.add_argument("--high-res-bands", action="store_true")
+    parser.add_argument("--streaming-aug", action="store_true", help="Randomly crop 35% of batches to 1.28-1.6s streaming windows")
     parser.add_argument("--epochs", type=int, default=160)
     parser.add_argument("--clean-warmup-epochs", type=int, default=8)
     parser.add_argument("--train-samples-per-epoch", type=int, default=8000)
     parser.add_argument("--val-samples", type=int, default=256)
     parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--grad-accum", type=int, default=1)
     parser.add_argument("--mix-sec", type=float, default=3.0)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--num-workers", type=int, default=8)
@@ -232,7 +238,12 @@ def main() -> None:
         torch.set_float32_matmul_precision("high")
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
 
-    cfg = PITStudentConfig()
+    cfg = PITStudentConfig(
+        emb_dim=args.emb_dim,
+        num_blocks=args.num_blocks,
+        ffn_dim=args.ffn_dim,
+        use_high_res_bands=args.high_res_bands,
+    )
     model = VoiceLockPITStudent(cfg).to(device)
     if args.resume and args.resume.exists():
         ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
@@ -242,7 +253,7 @@ def main() -> None:
         model.blocks = nn.ModuleList([torch.compile(b) for b in model.blocks])
         print("[compile] Compiled VoiceLockPITStudent blocks", flush=True)
     n_p = sum(p.numel() for p in model.parameters())
-    print(f"[pit-student] params={n_p/1e6:.2f}M blocks={cfg.num_blocks} emb={cfg.emb_dim}", flush=True)
+    print(f"[pit-student] params={n_p/1e6:.2f}M blocks={cfg.num_blocks} emb={cfg.emb_dim} high_res={cfg.use_high_res_bands}", flush=True)
 
     aux = json.loads(args.aux_paths.read_text(encoding="utf-8"))
     train_utts = load_manifest(args.train_manifest)
@@ -272,8 +283,9 @@ def main() -> None:
     train_ds, train_loader, val_loader = _make_loaders(noisy=(args.clean_warmup_epochs == 0))
     mr_stft = MultiResolutionComplexSTFTLoss().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
-    total_steps = args.epochs * len(train_loader)
+    total_steps = args.epochs * max(1, len(train_loader) // args.grad_accum)
     warmup_steps = max(300, int(0.03 * total_steps))
+    crop_rng = np.random.default_rng(args.seed + 1337)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
@@ -290,24 +302,33 @@ def main() -> None:
                 best_sisdri = -1e9
             train_ds.set_epoch(epoch)
             model.train()
+            optimizer.zero_grad(set_to_none=True)
             running, n_b = 0.0, 0
-            for batch in train_loader:
+            for b_idx, batch in enumerate(train_loader, start=1):
                 mix = batch["mixture"].to(device, non_blocking=True)
                 src = batch["sources"].to(device, non_blocking=True)
                 is_s = batch["is_single"].to(device, non_blocking=True)
-                optimizer.zero_grad(set_to_none=True)
+                if args.streaming_aug and float(crop_rng.random()) < 0.35:
+                    win_len = 25_600  # Exact 1.60s STREAM_WINDOW_SAMPLES (only 2 shapes for torch.compile!)
+                    if mix.shape[-1] > win_len:
+                        start = int(crop_rng.integers(0, mix.shape[-1] - win_len + 1))
+                        mix = mix[:, start : start + win_len]
+                        src = src[:, :, start : start + win_len]
                 with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                     est = model(mix)
                     loss = _pit_loss(est, src, is_s, mr_stft)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
-                lr = _cosine_lr(step, total_steps, warmup_steps, args.lr)
-                for pg in optimizer.param_groups:
-                    pg["lr"] = lr
-                optimizer.step()
-                step += 1
+                    loss_scaled = loss / float(args.grad_accum)
+                loss_scaled.backward()
                 running += float(loss.detach().item())
                 n_b += 1
+                if b_idx % args.grad_accum == 0:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+                    lr = _cosine_lr(step, total_steps, warmup_steps, args.lr)
+                    for pg in optimizer.param_groups:
+                        pg["lr"] = lr
+                    optimizer.step()
+                    optimizer.zero_grad(set_to_none=True)
+                    step += 1
                 if (time.monotonic() - t0) / 60.0 >= args.max_minutes:
                     break
 
