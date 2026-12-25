@@ -149,7 +149,8 @@ class VoiceLockPITSystem:
                 if rank > best_rank:
                     best_rank, best_pos, best_idx = rank, sp, idx
             # Only apply target-absent mute once >= 0.96s of real audio has entered the buffer
-            if state["filled"] >= 3 * hop_s and best_pos < self.absent_threshold:
+            stream_thresh = min(self.absent_threshold, 0.16)
+            if state["filled"] >= 3 * hop_s and best_pos < stream_thresh:
                 return np.zeros_like(stems[0])
             return stems[best_idx]
 

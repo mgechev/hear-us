@@ -1,0 +1,33 @@
+{
+  "config": {
+    "emb_dim": 128,
+    "num_blocks": 8,
+    "ffn_dim": 256,
+    "use_high_res_bands": true,
+    "window_sec": 1.6
+  },
+  "pit_fp32_mb": 25.16,
+  "pit_int8_mb": 8.28,
+  "campp_int8_mb": 8.38,
+  "total_int8_bundle_mb": 16.66,
+  "fp32_parity": {
+    "mean_cosine_sim": 1.0,
+    "min_cosine_sim": 1.0,
+    "median_chunk_ms": 295.25,
+    "rtf_cpu": 0.9227
+  },
+  "int8_parity": {
+    "mean_cosine_sim": 0.999531,
+    "min_cosine_sim": 0.999384,
+    "median_chunk_ms": 293.51,
+    "rtf_cpu": 0.9172
+  },
+  "coreml": {
+    "exported": true,
+    "package_mb": 14.51,
+    "mean_cosine_sim": 1.0,
+    "min_cosine_sim": 1.0,
+    "median_chunk_ms": 78.01,
+    "rtf_coreml": 0.2438
+  }
+}

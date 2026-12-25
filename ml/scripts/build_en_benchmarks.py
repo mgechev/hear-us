@@ -29,6 +29,8 @@ def _build_single_benchmark(
     use_rir: bool,
     noisy_enroll: bool,
     seed: int,
+    target_sir_range_db: tuple[float, float] = (-5.0, 5.0),
+    noise_snr_range_db: tuple[float, float] = (-3.0, 10.0),
 ) -> dict:
     rng = np.random.default_rng(seed)
     mix_len = round(MIX_SEC * SAMPLE_RATE)
@@ -54,8 +56,9 @@ def _build_single_benchmark(
         else:
             rev_t, target, rev_i = raw_t, raw_t, raw_i
 
-        sir_db = float(rng.uniform(-5.0, 5.0))
-        gain_i = (max(rms(rev_t), 1e-6) * (10.0 ** (sir_db / 20.0))) / max(rms(rev_i), 1e-6)
+        # Positive target_sir_db means target speaker is louder than interferer.
+        target_sir_db = float(rng.uniform(*target_sir_range_db))
+        gain_i = (max(rms(rev_t), 1e-6) * (10.0 ** (-target_sir_db / 20.0))) / max(rms(rev_i), 1e-6)
         mix = (rev_t + rev_i * gain_i).astype(np.float32)
 
         if noise_paths:
@@ -64,7 +67,7 @@ def _build_single_benchmark(
                 mix_len,
                 rng,
             )
-            mix, _ = mix_at_snr(mix, noise, float(rng.uniform(-3.0, 10.0)))
+            mix, _ = mix_at_snr(mix, noise, float(rng.uniform(*noise_snr_range_db)))
 
         enr = normalize_peak(
             fit_or_crop(load_audio_mono(t_utts[int(ti[1])].audio_path, SAMPLE_RATE), enroll_len, rng), 0.9
@@ -129,11 +132,12 @@ def main() -> None:
 
     args.manifests_out_dir.mkdir(parents=True, exist_ok=True)
     specs = [
-        ("libri2mix_noisy_test", False, False, 1001),
-        ("whamr_test", True, False, 1002),
-        ("noisy_pos_neg_test", True, True, 1003),
+        ("libri2mix_noisy_test", False, False, 1001, (-5.0, 5.0), (-3.0, 10.0)),
+        ("whamr_test", True, False, 1002, (-5.0, 5.0), (-3.0, 10.0)),
+        ("noisy_pos_neg_test", True, True, 1003, (-5.0, 5.0), (-3.0, 10.0)),
+        ("realistic_en_test", True, False, 1004, (-2.0, 6.0), (3.0, 12.0)),
     ]
-    for name, use_rir, noisy_enr, seed in specs:
+    for name, use_rir, noisy_enr, seed, sir_rng, snr_rng in specs:
         payload = _build_single_benchmark(
             name,
             speakers,
@@ -145,6 +149,8 @@ def main() -> None:
             use_rir=use_rir,
             noisy_enroll=noisy_enr,
             seed=seed,
+            target_sir_range_db=sir_rng,
+            noise_snr_range_db=snr_rng,
         )
         out_path = args.manifests_out_dir / f"{name}.json"
         out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

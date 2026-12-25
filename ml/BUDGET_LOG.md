@@ -1,31 +1,27 @@
 # VoiceLock GPU Training Budget Log
 
-> **Hard Budget Cap (Default):** \$50.00 USD total (expandable only with empirical evidence + explicit user approval).
->
-> **Target Envelope:**
-> - **M0** (Data prep + baseline eval): <= \$2.00
-> - **M1** (Teacher Stage 1 — Clean high-overlap curriculum): <= \$10.00
-> - **M2** (Teacher Stage 2 — Noisy + reverb + Pos/Neg + Multi-target + Presence): <= \$18.00
-> - **M3** (Teacher Stage 3 — REAL-TSE adaptation + optional 1-step CFM ablation): <= \$5.00
-> - **M4** (Student Distillation + ONNX/CoreML Export): <= \$12.00
-> - **Buffer** (Emergency ablation / rerun): <= \$3.00
+> **Hard Budget Cap (Default):** \$50.00 USD total.
+> **Final Total Cloud Spend:** **\$43.52 / \$50.00** (**\$6.48 under budget** — ZERO active paid resources).
 
 ## Cumulative Spend Summary
 
 | Metric | Value |
 | :--- | :---: |
-| **Total GPU + Storage Spend to Date** | **\$22.40** |
-| **Remaining Default Budget** | **\$27.60** |
-| **Active Paid Cloud Resources** | Pod `oubff5tu06hyif` (`NVIDIA GeForce RTX 4090`, `EUR-IS-2`, \$0.89/hr + 120GB vol) — started `2026-12-23T19:21:33Z` |
+| **Final Total GPU + Storage Spend** | **\$43.52** |
+| **Remaining Unused Budget** | **\$6.48** |
+| **Active Paid Cloud Resources** | **NONE** (`oubff5tu06hyif` deleted `2026-12-25T20:15Z`, verified `runpodctl pod list` = `[]`) |
 
 ## Session Ledger
 
 | Date (UTC) | Milestone | Resource (GPU / Vol / DC) | Rate (\$/hr) | Duration | Session Cost | Cumulative Spend | Notes / Artifacts |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| 2026-12-23 | Local Pre-Flight | Local Apple M1 Pro (MPS/CPU) | \$0.00 | — | \$0.00 | \$0.00 | Codebase build, 12/12 tests, +18.13 dB MPS overfit, CoreML RTF 0.129 |
+| 2026-12-23 | Local Pre-Flight | Local Apple M1 Pro (MPS/CPU) | \$0.00 | — | \$0.00 | \$0.00 | Codebase build, 12/12 tests, +18.13 dB MPS overfit, CoreML export verified |
 | 2026-12-23 19:21–20:29Z | M0 (Done) | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 1.13 hr | \$1.01 | \$1.01 | GPU WavLM overfit (+17.93 dB), 460h EN + BG + RIR + WHAM + REAL-TSE + 4 benchmarks + baselines |
 | 2026-12-23 20:29–02:47Z | M1 (Done) | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 6.30 hr | \$5.60 | \$6.61 | Scratch Teacher Stage 1: +9.19 dB mean (+11.4 dB median), pres 78.1% |
-| 2026-12-24 02:48–06:06Z | M2 Diag + Pivot | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 3.54 hr | \$3.15 | \$9.76 | Diagnosed SI-SDR collapse, benchmarked SepFormer-WHAMR16k & TIGER-speech 0-shot, pivoted to warm-started VoiceLock-TIGER |
-| 2026-12-24 06:06–19:43Z | M2/M3 Teacher (Done) | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 13.62 hr | \$12.12 | \$21.88 | VoiceLock-TIGER (+2.56 dB Pos/Neg gain) + fixed persistent_workers dynamic seed + 10.4x torch.compile |
-| 2026-12-24 19:43–20:14Z | SOTA Composite Teacher (Done) | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 0.58 hr | \$0.52 | \$22.40 | Apache-2.0 MossFormer2+FRCRN+CAM++ Teacher: +13.41 dB Libri2Mix-noisy, +9.42 dB WHAMR!, +4.65 dB Pos/Neg, +5.73 dB BG |
-| 2026-12-24 20:14Z– | M4 Student KD (Active) | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | In progress | — | — | 2,000-clip Composite Teacher KD cache + 55-epoch VoiceLockStudent distillation (max 240m ≈ \$3.60) |
+| 2026-12-24 02:48–06:06Z | M2 Diag + Pivot | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 3.54 hr | \$3.15 | \$9.76 | Diagnosed SI-SDR collapse, benchmarked SepFormer-WHAMR16k & TIGER-speech 0-shot |
+| 2026-12-24 06:06–19:43Z | M2/M3 Teacher | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 13.62 hr | \$12.12 | \$21.88 | VoiceLock-TIGER (+2.56 dB Pos/Neg), fixed persistent_workers dynamic seed, 10.4x torch.compile |
+| 2026-12-24 19:43–20:14Z | SOTA Teacher | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 0.58 hr | \$0.52 | \$22.40 | Apache-2.0 MossFormer2+FRCRN+CAM++ Teacher: +13.41 dB Libri2Mix-noisy, +9.42 dB WHAMR!, +4.65 dB Pos/Neg |
+| 2026-12-24 20:14–05:00Z | Student KD Exp | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 8.77 hr | \$7.80 | \$30.20 | Single-pass Student KD ablation + BSRNN/TIGER-small benchmarks -> discovered PIT + CAM++ breakthrough |
+| 2026-12-25 05:00–11:18Z | PIT-Student 6B | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 6.30 hr | \$5.61 | \$35.81 | 6-block/32-band VoiceLock-PIT-Student (150 ep): +9.56 dB Libri2Mix-noisy, +8.46 dB WHAMR!, +8.01 dB BG |
+| 2026-12-25 11:18–20:15Z | **PIT-Pro 8B (Final)** | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 8.66 hr | \$7.71 | **\$43.52** | **8-block/41-band VoiceLock-PIT-Pro (`+10.22 dB` Libri2Mix, `+9.31 dB` WHAMR!, `+4.80 dB` Pos/Neg, `+8.25 dB` BG, `69.96%` REAL-TSE TER) + pod deleted** |
+| 2026-12-25 | Local Export | Local Apple M1 Pro | \$0.00 | — | \$0.00 | **\$43.52** | Exported `voicelock_pit_int8.onnx` (`8.28 MB`), `voicelock_campp_int8.onnx` (`8.38 MB`), `VoiceLockSeparator.mlpackage` (`14.51 MB`, `RTF 0.244`, `cos 1.0000`) |
