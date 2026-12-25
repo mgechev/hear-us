@@ -250,15 +250,18 @@ def main() -> None:
                         b["neg_enrolls"], b["neg_mask"], b["cand_enrolls"],
                     )
                     loss, _ = crit(out, b, speaker_encoder=student.speaker_encoder)
+                loss.backward()
+                total_loss_val = float(loss.detach().item())
 
-                    # Interleave 10% Composite SOTA Teacher soft-target batches during noisy epochs (zero overfitting!)
-                    if kd_loader is not None and epoch > args.clean_warmup_epochs and b_idx % 10 == 0:
-                        try:
-                            kb = next(kd_iter)  # type: ignore[arg-type]
-                        except StopIteration:
-                            kd_iter = iter(kd_loader)
-                            kb = next(kd_iter)
-                        k = {key: val.to(device, non_blocking=True) for key, val in kb.items()}
+                # Interleave 10% Composite SOTA Teacher soft-target batches with separate backward() to avoid 2x VRAM!
+                if kd_loader is not None and epoch > args.clean_warmup_epochs and b_idx % 10 == 0:
+                    try:
+                        kb = next(kd_iter)  # type: ignore[arg-type]
+                    except StopIteration:
+                        kd_iter = iter(kd_loader)
+                        kb = next(kd_iter)
+                    k = {key: val.to(device, non_blocking=True) for key, val in kb.items()}
+                    with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                         k_out = student(
                             k["mixture"], k["pos_enrolls"], k["pos_mask"],
                             k["neg_enrolls"], k["neg_mask"],
@@ -267,17 +270,17 @@ def main() -> None:
                         kd_s = (0.85 * si_sdr_loss(k_out.isolated_wav, k["teacher_iso"]) + 0.15 * snr_loss(k_out.isolated_wav, k["teacher_iso"])).mean()
                         stft_l = 0.5 * mr_stft(k_out.isolated_wav, k["target"]).mean() + 0.5 * mr_stft(k_out.isolated_wav, k["teacher_iso"]).mean()
                         res_l = mr_stft(k_out.residual_wav, k["teacher_res"]).mean()
-                        kd_loss = 0.5 * gt_s + 0.5 * kd_s + 2.0 * stft_l + 0.25 * res_l
-                        loss = loss + 0.5 * kd_loss
+                        kd_loss = 0.5 * (0.5 * gt_s + 0.5 * kd_s + 2.0 * stft_l + 0.25 * res_l)
+                    kd_loss.backward()
+                    total_loss_val += float(kd_loss.detach().item())
 
-                loss.backward()
                 torch.nn.utils.clip_grad_norm_(trainable, 5.0)
                 lr = _cosine_lr(step, total_steps, warmup_steps, args.lr)
                 for pg in optimizer.param_groups:
                     pg["lr"] = lr
                 optimizer.step()
                 step += 1
-                running += float(loss.detach().item())
+                running += total_loss_val
                 n_b += 1
                 if (time.monotonic() - t0) / 60.0 >= args.max_minutes:
                     break
