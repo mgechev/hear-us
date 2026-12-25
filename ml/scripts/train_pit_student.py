@@ -108,12 +108,12 @@ class DynamicPITDataset(Dataset):
         rng = np.random.default_rng(seed)
         u1, u2 = self._pick_pair(rng)
 
-        w1 = normalize_peak(fit_or_crop(load_audio_mono(u1.path, SAMPLE_RATE), self._mix_len, rng), 0.7)
+        w1 = normalize_peak(fit_or_crop(load_audio_mono(u1.audio_path, SAMPLE_RATE), self._mix_len, rng), 0.7)
         is_single = self._noisy and float(rng.random()) < self._single_prob
         if is_single:
             w2 = np.zeros(self._mix_len, dtype=np.float32)
         else:
-            w2 = normalize_peak(fit_or_crop(load_audio_mono(u2.path, SAMPLE_RATE), self._mix_len, rng), 0.7)
+            w2 = normalize_peak(fit_or_crop(load_audio_mono(u2.audio_path, SAMPLE_RATE), self._mix_len, rng), 0.7)
             sir_db = float(rng.uniform(-5.0, 5.0))
             p1 = float(np.mean(w1**2)) + 1e-8
             p2 = float(np.mean(w2**2)) + 1e-8
