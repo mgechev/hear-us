@@ -106,10 +106,52 @@ class VoiceLockPITSystem:
             return self._select_from_stems(stems, pos_emb, neg_emb, has_neg)
 
         ola = ChunkedOverlapAddEngine()
+        win_s = ola.spec.window_samples
+        hop_s = ola.spec.hop_samples
+        overlap = win_s - hop_s
+        buf_len = 3 * SAMPLE_RATE
+        state = {
+            "prev_stems": None,
+            "ring_stems": np.zeros((2, buf_len), dtype=np.float32),
+            "filled": 0,
+        }
 
         def _proc(window: np.ndarray) -> np.ndarray:
             stems = self.sep(torch.from_numpy(window).unsqueeze(0).to(self.device)).squeeze(0).cpu().numpy()
-            return self._select_from_stems(stems, pos_emb, neg_emb, has_neg)
+            # Align permutation to previous chunk via scale-normalized dot product on active overlap region
+            if state["prev_stems"] is not None:
+                pt = state["prev_stems"][:, hop_s:]
+                ch = stems[:, :overlap]
+                n_p0, n_p1 = float(np.linalg.norm(pt[0])) + 1e-8, float(np.linalg.norm(pt[1])) + 1e-8
+                n_c0, n_c1 = float(np.linalg.norm(ch[0])) + 1e-8, float(np.linalg.norm(ch[1])) + 1e-8
+                same = float(np.dot(pt[0], ch[0])) / (n_p0 * n_c0) + float(np.dot(pt[1], ch[1])) / (n_p1 * n_c1)
+                swap = float(np.dot(pt[0], ch[1])) / (n_p0 * n_c1) + float(np.dot(pt[1], ch[0])) / (n_p1 * n_c0)
+                if swap > same:
+                    stems = stems[::-1].copy()
+            state["prev_stems"] = stems
+
+            # Append newly separated hop into rolling 3s clean-stream buffers for accurate CAM++ ID
+            end_i = win_s - ola.spec.lookahead_samples
+            hop_slice = stems[:, end_i - hop_s : end_i]
+            state["ring_stems"] = np.roll(state["ring_stems"], -hop_s, axis=1)
+            state["ring_stems"][:, -hop_s:] = hop_slice
+            state["filled"] = min(buf_len, state["filled"] + hop_s)
+
+            # Use full rolling clean audio (>= 1.28s once filled) for CAM++ scoring!
+            eval_len = max(state["filled"], hop_s)
+            best_idx, best_pos, best_rank = 0, -1e9, -1e9
+            for idx in range(2):
+                seg = state["ring_stems"][idx, -eval_len:] if state["filled"] >= 2 * hop_s else stems[idx]
+                e = self.embed(seg)
+                sp = float(F.cosine_similarity(e, pos_emb).item())
+                sn = float(F.cosine_similarity(e, neg_emb).item()) if has_neg else 0.0
+                rank = sp - self.neg_weight * sn
+                if rank > best_rank:
+                    best_rank, best_pos, best_idx = rank, sp, idx
+            # Only apply target-absent mute once >= 0.96s of real audio has entered the buffer
+            if state["filled"] >= 3 * hop_s and best_pos < self.absent_threshold:
+                return np.zeros_like(stems[0])
+            return stems[best_idx]
 
         return ola.process_stream(mixture, _proc)
 
