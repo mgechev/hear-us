@@ -1,10 +1,11 @@
-"""Evaluate VoiceLock-PIT-Student + frozen VoxCeleb2 WeSpeaker CAM++ across all 5 benchmarks."""
+"""Evaluate VoiceLock-PIT-Student + WeSpeaker CAM++ with full intelligibility & streaming gates."""
 
 from __future__ import annotations
 
 import argparse
 import csv
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -17,9 +18,12 @@ from voicelock_ml.data.augment import fit_or_crop, normalize_peak
 from voicelock_ml.data.dataset import BenchmarkManifestDataset
 from voicelock_ml.data.mixer import load_audio_mono
 from voicelock_ml.eval.metrics import (
+    check_intelligibility_gate,
     compute_estoi,
+    compute_high_freq_ratio,
     compute_pesq,
-    compute_sisdr_improvement,
+    compute_rms_ratio,
+    compute_sisdr_breakdown,
     compute_target_absent_suppression_db,
     compute_timing_f1,
     compute_word_error_rate,
@@ -27,6 +31,33 @@ from voicelock_ml.eval.metrics import (
 from voicelock_ml.models.pit_student import PITStudentConfig, VoiceLockPITStudent
 from voicelock_ml.models.speaker_encoder import PretrainedCAMPPlusEncoder
 from voicelock_ml.streaming.ola import ChunkedOverlapAddEngine
+
+OVERLAP_INERTIA_BIAS = 0.05
+DIRECT_CONTINUITY_BONUS = 0.08
+SIGN_FLIP_CORR_THRESH = 0.50
+
+
+@dataclass
+class _StreamTrackState:
+    """Mutable per-utterance direct-window streaming continuity & mute debounce state."""
+
+    prev_sel: np.ndarray | None
+    prev_pos: float
+    filled: int
+    mute_streak: int
+
+
+def _align_stems_to_previous(stems: np.ndarray, prev_stems: np.ndarray | None, hop_s: int, overlap: int) -> np.ndarray:
+    """Align 2-stem permutation to previous window via signed overlap correlation with inertia."""
+    if prev_stems is None:
+        return stems
+    pt = prev_stems[:, hop_s:]
+    ch = stems[:, :overlap]
+    n_p0, n_p1 = float(np.linalg.norm(pt[0])) + 1e-8, float(np.linalg.norm(pt[1])) + 1e-8
+    n_c0, n_c1 = float(np.linalg.norm(ch[0])) + 1e-8, float(np.linalg.norm(ch[1])) + 1e-8
+    same = float(np.dot(pt[0], ch[0])) / (n_p0 * n_c0) + float(np.dot(pt[1], ch[1])) / (n_p1 * n_c1)
+    swap = float(np.dot(pt[0], ch[1])) / (n_p0 * n_c1) + float(np.dot(pt[1], ch[0])) / (n_p1 * n_c0)
+    return stems[::-1].copy() if swap > same + OVERLAP_INERTIA_BIAS else stems
 
 
 class VoiceLockPITSystem:
@@ -36,7 +67,7 @@ class VoiceLockPITSystem:
         self,
         ckpt_path: Path,
         device: torch.device,
-        absent_threshold: float = 0.24,
+        absent_threshold: float = 0.16,
         neg_weight: float = 0.55,
     ) -> None:
         self.device = device
@@ -69,19 +100,62 @@ class VoiceLockPITSystem:
         neg_emb: torch.Tensor,
         has_neg: bool,
     ) -> np.ndarray:
-        best_idx = 0
-        best_pos = -1e9
-        best_rank = -1e9
+        best_idx, best_pos, best_rank = 0, -1e9, -1e9
         for i in range(stems.shape[0]):
             e = self.embed(stems[i])
             s_pos = float(F.cosine_similarity(e, pos_emb).item())
             s_neg = float(F.cosine_similarity(e, neg_emb).item()) if has_neg else 0.0
             rank = s_pos - self.neg_weight * s_neg
             if rank > best_rank:
-                best_rank = rank
-                best_pos = s_pos
-                best_idx = i
+                best_rank, best_pos, best_idx = rank, s_pos, i
         return stems[best_idx] if best_pos >= self.absent_threshold else np.zeros_like(stems[0])
+
+    def _select_streaming_stem(
+        self,
+        stems: np.ndarray,
+        state: _StreamTrackState,
+        pos_emb: torch.Tensor,
+        neg_emb: torch.Tensor,
+        has_neg: bool,
+        win_s: int,
+        hop_s: int,
+    ) -> np.ndarray:
+        """Score current 1.6s window stems directly with CAM++ plus overlap continuity & sign lock."""
+        overlap = win_s - hop_s
+        state.filled = min(win_s, state.filled + hop_s)
+        eval_slice = slice(win_s - state.filled, win_s)
+
+        best_idx, best_pos, best_rank = 0, -1e9, -1e9
+        for idx in range(2):
+            e = self.embed(stems[idx, eval_slice])
+            sp = float(F.cosine_similarity(e, pos_emb).item())
+            sn = float(F.cosine_similarity(e, neg_emb).item()) if has_neg else 0.0
+            rk = sp - self.neg_weight * sn
+            if state.prev_sel is not None and state.prev_pos > 0.25:
+                p_ov, c_ov = state.prev_sel[hop_s:], stems[idx, :overlap]
+                corr = float(np.dot(p_ov, c_ov) / ((np.linalg.norm(p_ov) + 1e-8) * (np.linalg.norm(c_ov) + 1e-8)))
+                rk += DIRECT_CONTINUITY_BONUS * corr
+            if rk > best_rank:
+                best_rank, best_pos, best_idx = rk, sp, idx
+
+        sel = stems[best_idx].copy()
+        if state.prev_sel is not None:
+            p_ov, c_ov = state.prev_sel[hop_s:], sel[:overlap]
+            dot_v = float(np.dot(p_ov, c_ov))
+            denom = float((np.linalg.norm(p_ov) + 1e-8) * (np.linalg.norm(c_ov) + 1e-8))
+            if dot_v < 0.0 and abs(dot_v) / denom > SIGN_FLIP_CORR_THRESH:
+                sel = -sel
+
+        state.prev_sel = sel
+        state.prev_pos = best_pos
+        stream_thresh = min(self.absent_threshold, 0.14)
+        if state.filled >= win_s and best_pos < stream_thresh:
+            state.mute_streak += 1
+            if state.mute_streak >= 3:
+                return np.zeros_like(sel)
+        else:
+            state.mute_streak = 0
+        return sel
 
     @torch.no_grad()
     def extract(
@@ -106,55 +180,19 @@ class VoiceLockPITSystem:
             return self._select_from_stems(stems, pos_emb, neg_emb, has_neg)
 
         ola = ChunkedOverlapAddEngine()
-        win_s = ola.spec.window_samples
-        hop_s = ola.spec.hop_samples
-        overlap = win_s - hop_s
-        buf_len = 3 * SAMPLE_RATE
-        state = {
-            "prev_stems": None,
-            "ring_stems": np.zeros((2, buf_len), dtype=np.float32),
-            "filled": 0,
-        }
+        win_s, hop_s = ola.spec.window_samples, ola.spec.hop_samples
+        state = _StreamTrackState(prev_sel=None, prev_pos=0.0, filled=0, mute_streak=0)
 
         def _proc(window: np.ndarray) -> np.ndarray:
             stems = self.sep(torch.from_numpy(window).unsqueeze(0).to(self.device)).squeeze(0).cpu().numpy()
-            # Align permutation to previous chunk via scale-normalized dot product on active overlap region
-            if state["prev_stems"] is not None:
-                pt = state["prev_stems"][:, hop_s:]
-                ch = stems[:, :overlap]
-                n_p0, n_p1 = float(np.linalg.norm(pt[0])) + 1e-8, float(np.linalg.norm(pt[1])) + 1e-8
-                n_c0, n_c1 = float(np.linalg.norm(ch[0])) + 1e-8, float(np.linalg.norm(ch[1])) + 1e-8
-                same = float(np.dot(pt[0], ch[0])) / (n_p0 * n_c0) + float(np.dot(pt[1], ch[1])) / (n_p1 * n_c1)
-                swap = float(np.dot(pt[0], ch[1])) / (n_p0 * n_c1) + float(np.dot(pt[1], ch[0])) / (n_p1 * n_c0)
-                if swap > same:
-                    stems = stems[::-1].copy()
-            state["prev_stems"] = stems
-
-            # Append newly separated hop into rolling 3s clean-stream buffers for accurate CAM++ ID
-            end_i = win_s - ola.spec.lookahead_samples
-            hop_slice = stems[:, end_i - hop_s : end_i]
-            state["ring_stems"] = np.roll(state["ring_stems"], -hop_s, axis=1)
-            state["ring_stems"][:, -hop_s:] = hop_slice
-            state["filled"] = min(buf_len, state["filled"] + hop_s)
-
-            # Use full rolling clean audio (>= 1.28s once filled) for CAM++ scoring!
-            eval_len = max(state["filled"], hop_s)
-            best_idx, best_pos, best_rank = 0, -1e9, -1e9
-            for idx in range(2):
-                seg = state["ring_stems"][idx, -eval_len:] if state["filled"] >= 2 * hop_s else stems[idx]
-                e = self.embed(seg)
-                sp = float(F.cosine_similarity(e, pos_emb).item())
-                sn = float(F.cosine_similarity(e, neg_emb).item()) if has_neg else 0.0
-                rank = sp - self.neg_weight * sn
-                if rank > best_rank:
-                    best_rank, best_pos, best_idx = rank, sp, idx
-            # Only apply target-absent mute once >= 0.96s of real audio has entered the buffer
-            stream_thresh = min(self.absent_threshold, 0.16)
-            if state["filled"] >= 3 * hop_s and best_pos < stream_thresh:
-                return np.zeros_like(stems[0])
-            return stems[best_idx]
+            return self._select_streaming_stem(stems, state, pos_emb, neg_emb, has_neg, win_s, hop_s)
 
         return ola.process_stream(mixture, _proc)
+
+
+def _transcribe_whisper(whisper, wav: np.ndarray, language: str) -> str:
+    segs, _ = whisper.transcribe(wav.astype(np.float32), language=language, beam_size=3)
+    return " ".join(s.text.strip() for s in segs).strip()
 
 
 def _eval_manifest(
@@ -165,6 +203,7 @@ def _eval_manifest(
     whisper=None,
     save_demo_dir: Path | None = None,
     limit: int | None = None,
+    whisper_limit: int = 40,
 ) -> dict:
     ds = BenchmarkManifestDataset(manifest_path)
     raw = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -176,14 +215,14 @@ def _eval_manifest(
     if save_demo_dir:
         save_demo_dir.mkdir(parents=True, exist_ok=True)
 
-    sisdris, pesqs, estois, f1s, wers, spk_sims, absent_dbs = [], [], [], [], [], [], []
-    id_ok, id_tot = 0, 0
+    in_sdrs, out_sdrs, sisdris, pesqs, estois = [], [], [], [], []
+    f1s, wers, spk_sims, absent_dbs, rms_ratios, hf_ratios = [], [], [], [], [], []
+    id_ok, id_tot, wer_done = 0, 0, 0
     n_items = min(len(ds), limit) if limit else len(ds)
 
     for idx in range(n_items):
         it = ds[idx]
-        mix = it["mixture"].numpy()
-        tgt = it["target"].numpy()
+        mix, tgt = it["mixture"].numpy(), it["target"].numpy()
         est = sys_model.extract(
             mix,
             it["pos_enrolls"].numpy(),
@@ -195,52 +234,72 @@ def _eval_manifest(
         if save_demo_dir and idx < 3 and float(it["target_present"].item()) > 0.5:
             sf.write(str(save_demo_dir / f"{it['id']}_before.wav"), mix, SAMPLE_RATE)
             sf.write(str(save_demo_dir / f"{it['id']}_after.wav"), est, SAMPLE_RATE)
+            sf.write(str(save_demo_dir / f"{it['id']}_target.wav"), tgt, SAMPLE_RATE)
 
-        if float(it["target_present"].item()) > 0.5:
-            sisdris.append(compute_sisdr_improvement(est, tgt, mix))
-            p = compute_pesq(est, tgt, SAMPLE_RATE)
-            e = compute_estoi(est, tgt, SAMPLE_RATE)
-            if p is not None:
-                pesqs.append(p)
-            if e is not None:
-                estois.append(e)
-            f1s.append(compute_timing_f1(est, tgt))
-            est_e = sys_model.embed(est)
-            tgt_e = sys_model.embed(tgt)
-            spk_sims.append(float(F.cosine_similarity(est_e, tgt_e).item()))
-            if gal_embs and it["target_speaker_id"] in gal_embs:
-                best_sid = max(
-                    gal_embs.items(),
-                    key=lambda kv: float(F.cosine_similarity(est_e, kv[1].unsqueeze(0)).item()),
-                )[0]
-                id_ok += int(best_sid == it["target_speaker_id"])
-                id_tot += 1
-            if whisper is not None and it["transcript"]:
-                segs, _ = whisper.transcribe(est.astype(np.float32), language=it["language"], beam_size=3)
-                hyp = " ".join(s.text.strip() for s in segs).strip()
-                wers.append(compute_word_error_rate(it["transcript"], hyp))
-        else:
+        if float(it["target_present"].item()) <= 0.5:
             absent_dbs.append(compute_target_absent_suppression_db(est, mix))
+            continue
 
-    return {
+        in_db, out_db, imp_db = compute_sisdr_breakdown(est, tgt, mix)
+        in_sdrs.append(in_db)
+        out_sdrs.append(out_db)
+        sisdris.append(imp_db)
+        rms_ratios.append(compute_rms_ratio(est, tgt))
+        hf_ratios.append(compute_high_freq_ratio(est, tgt, SAMPLE_RATE))
+
+        p, e = compute_pesq(est, tgt, SAMPLE_RATE), compute_estoi(est, tgt, SAMPLE_RATE)
+        if p is not None:
+            pesqs.append(p)
+        if e is not None:
+            estois.append(e)
+        f1s.append(compute_timing_f1(est, tgt))
+
+        est_e, tgt_e = sys_model.embed(est), sys_model.embed(tgt)
+        spk_sims.append(float(F.cosine_similarity(est_e, tgt_e).item()))
+        if gal_embs and it["target_speaker_id"] in gal_embs:
+            best_sid = max(
+                gal_embs.items(),
+                key=lambda kv: float(F.cosine_similarity(est_e, kv[1].unsqueeze(0)).item()),
+            )[0]
+            id_ok += int(best_sid == it["target_speaker_id"])
+            id_tot += 1
+        if whisper is not None and wer_done < whisper_limit:
+            # Always transcribe the exact cropped target audio window so WER is never inflated by crop mismatch.
+            ref_txt = _transcribe_whisper(whisper, tgt, it["language"])
+            if ref_txt:
+                hyp_txt = _transcribe_whisper(whisper, est, it["language"])
+                wers.append(compute_word_error_rate(ref_txt, hyp_txt))
+                wer_done += 1
+
+    summary = {
         "manifest": manifest_path.name,
         "streaming": streaming,
         "use_neg_prompt": use_neg,
         "num_samples": n_items,
+        "input_sisdr_db": round(float(np.mean(in_sdrs)), 3) if in_sdrs else 0.0,
+        "output_sisdr_db": round(float(np.mean(out_sdrs)), 3) if out_sdrs else 0.0,
+        "output_sisdr_median_db": round(float(np.median(out_sdrs)), 3) if out_sdrs else 0.0,
         "sisdri_db": round(float(np.mean(sisdris)), 3) if sisdris else 0.0,
         "sisdri_median_db": round(float(np.median(sisdris)), 3) if sisdris else 0.0,
         "pesq_wb": round(float(np.mean(pesqs)), 3) if pesqs else None,
         "estoi": round(float(np.mean(estois)), 4) if estois else None,
+        "rms_ratio_mean": round(float(np.mean(rms_ratios)), 3) if rms_ratios else None,
+        "rms_ratio_median": round(float(np.median(rms_ratios)), 3) if rms_ratios else None,
+        "hf_energy_ratio": round(float(np.median(hf_ratios)), 3) if hf_ratios else None,
         "timing_f1": round(float(np.mean(f1s)), 4) if f1s else None,
         "spk_sim": round(float(np.mean(spk_sims)), 4) if spk_sims else None,
         "whisper_wer_pct": round(float(np.mean(wers)) * 100.0, 2) if wers else None,
         "top1_spk_id_pct": round(100.0 * id_ok / id_tot, 2) if id_tot else None,
         "absent_suppression_db": round(float(np.mean(absent_dbs)), 2) if absent_dbs else None,
     }
+    summary["intelligibility_gate"] = check_intelligibility_gate(summary)
+    return summary
 
 
 def _eval_realtse(sys_model: VoiceLockPITSystem, realtse_root: Path, whisper, streaming: bool, limit_per_corpus: int = 30) -> dict:
     dev_dir = realtse_root / "REAL-T-dev"
+    if not dev_dir.exists():
+        return {"benchmark": "REAL-T-dev", "skipped": True}
     wav_index = {p.stem: p for p in dev_dir.rglob("*.wav")}
     rng = np.random.default_rng(0)
     ters, spk_sims = [], []
@@ -252,9 +311,7 @@ def _eval_realtse(sys_model: VoiceLockPITSystem, realtse_root: Path, whisper, st
         count = 0
         with meta_csv.open("r", encoding="utf-8") as handle:
             for row in csv.DictReader(handle):
-                mix_stem = row["mixture_utterance"].strip()
-                enr_stem = row["enrolment_speakers_utterance"].strip()
-                spk = row["speaker"].strip()
+                mix_stem, enr_stem, spk = row["mixture_utterance"].strip(), row["enrolment_speakers_utterance"].strip(), row["speaker"].strip()
                 if (mix_stem, spk) in seen or mix_stem not in wav_index or enr_stem not in wav_index:
                     continue
                 seen.add((mix_stem, spk))
@@ -265,8 +322,7 @@ def _eval_realtse(sys_model: VoiceLockPITSystem, realtse_root: Path, whisper, st
                 est = sys_model.extract(mix_wav, enr_wav[None, :], np.ones(1, dtype=np.float32), streaming=streaming)
                 spk_sims.append(float(F.cosine_similarity(sys_model.embed(est[: 8 * SAMPLE_RATE]), sys_model.embed(enr_wav)).item()))
                 lang = row.get("language", "en").strip() or "en"
-                segs, _ = whisper.transcribe(est.astype(np.float32), language=lang, beam_size=3)
-                hyp = " ".join(s.text.strip() for s in segs).strip()
+                hyp = _transcribe_whisper(whisper, est, lang)
                 ters.append(compute_word_error_rate(row.get("ground_truth_transcript", ""), hyp))
                 count += 1
                 if count >= limit_per_corpus:
@@ -281,13 +337,14 @@ def _eval_realtse(sys_model: VoiceLockPITSystem, realtse_root: Path, whisper, st
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate VoiceLock-PIT-Student + CAM++ across all 5 benchmarks.")
+    parser = argparse.ArgumentParser(description="Evaluate VoiceLock-PIT-Student with intelligibility gates.")
     parser.add_argument("--ckpt", type=Path, required=True)
     parser.add_argument("--bench-dir", type=Path, default=Path("/workspace/data/benchmarks"))
     parser.add_argument("--realtse-root", type=Path, default=Path("/workspace/data/real_tse"))
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--streaming", action="store_true")
     parser.add_argument("--whisper-model", default="small")
+    parser.add_argument("--whisper-limit", type=int, default=40)
     parser.add_argument("--limit", type=int, default=None)
     args = parser.parse_args()
 
@@ -301,23 +358,25 @@ def main() -> None:
         whisper = WhisperModel(args.whisper_model, device=dev, compute_type="float16" if dev == "cuda" else "int8")
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    results = {
-        "libri2mix_noisy": _eval_manifest(
-            sys_model, args.bench_dir / "libri2mix_noisy_test.json", True, args.streaming, None, args.out_dir / "samples/libri2mix", args.limit
-        ),
-        "whamr": _eval_manifest(
-            sys_model, args.bench_dir / "whamr_test.json", True, args.streaming, None, args.out_dir / "samples/whamr", args.limit
-        ),
-        "noisy_pos_only": _eval_manifest(
-            sys_model, args.bench_dir / "noisy_pos_neg_test.json", False, args.streaming, None, None, args.limit
-        ),
-        "noisy_pos_neg": _eval_manifest(
-            sys_model, args.bench_dir / "noisy_pos_neg_test.json", True, args.streaming, None, None, args.limit
-        ),
-        "bg_cocktail": _eval_manifest(
-            sys_model, args.bench_dir / "bg_cocktail_test.json", True, args.streaming, whisper, args.out_dir / "samples/bg_cocktail", args.limit
-        ),
-    }
+    eval_specs = [
+        ("realistic_en", "realistic_en_test.json", True, "samples/realistic_en"),
+        ("realistic_bg", "realistic_bg_test.json", True, "samples/realistic_bg"),
+        ("libri2mix_noisy", "libri2mix_noisy_test.json", True, "samples/libri2mix"),
+        ("whamr", "whamr_test.json", True, "samples/whamr"),
+        ("noisy_pos_only", "noisy_pos_neg_test.json", False, None),
+        ("noisy_pos_neg", "noisy_pos_neg_test.json", True, None),
+        ("bg_cocktail", "bg_cocktail_test.json", True, "samples/bg_cocktail"),
+    ]
+    results = {}
+    for key, fname, use_neg, demo_sub in eval_specs:
+        mpath = args.bench_dir / fname
+        if not mpath.exists():
+            continue
+        results[key] = _eval_manifest(
+            sys_model, mpath, use_neg, args.streaming, whisper,
+            args.out_dir / demo_sub if demo_sub else None,
+            args.limit, args.whisper_limit,
+        )
     if whisper is not None:
         results["realtse_dev"] = _eval_realtse(sys_model, args.realtse_root, whisper, args.streaming, limit_per_corpus=30)
 

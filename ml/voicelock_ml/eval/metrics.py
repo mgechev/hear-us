@@ -30,12 +30,68 @@ class EvaluationSummary:
     top1_spk_id_pct: float | None
 
 
-def compute_sisdr_improvement(est: np.ndarray, target: np.ndarray, mixture: np.ndarray) -> float:
-    """Compute SI-SDR improvement (SI-SDRi in dB) of estimate over unprocessed mixture."""
+def compute_sisdr_breakdown(
+    est: np.ndarray,
+    target: np.ndarray,
+    mixture: np.ndarray,
+) -> tuple[float, float, float]:
+    """Return (input_sisdr_db, output_sisdr_db, sisdri_db) for a single waveform."""
     est_t = torch.from_numpy(est.astype(np.float32)).unsqueeze(0)
     tgt_t = torch.from_numpy(target.astype(np.float32)).unsqueeze(0)
     mix_t = torch.from_numpy(mixture.astype(np.float32)).unsqueeze(0)
-    return float((si_sdr(est_t, tgt_t) - si_sdr(mix_t, tgt_t)).item())
+    in_db = float(si_sdr(mix_t, tgt_t).item())
+    out_db = float(si_sdr(est_t, tgt_t).item())
+    return in_db, out_db, out_db - in_db
+
+
+def compute_sisdr_improvement(est: np.ndarray, target: np.ndarray, mixture: np.ndarray) -> float:
+    """Compute SI-SDR improvement (SI-SDRi in dB) of estimate over unprocessed mixture."""
+    _, _, imp_db = compute_sisdr_breakdown(est, target, mixture)
+    return imp_db
+
+
+def compute_rms_ratio(est: np.ndarray, target: np.ndarray) -> float:
+    """Return est_rms / target_rms to detect scale/amplitude collapse."""
+    est_rms = float(np.sqrt(np.mean(np.square(est, dtype=np.float64)) + EPS))
+    tgt_rms = float(np.sqrt(np.mean(np.square(target, dtype=np.float64)) + EPS))
+    return est_rms / max(tgt_rms, 1e-6)
+
+
+def compute_high_freq_ratio(
+    est: np.ndarray,
+    target: np.ndarray,
+    sample_rate: int = SAMPLE_RATE,
+    cutoff_hz: float = 3400.0,
+) -> float:
+    """Return ratio of high-frequency (>cutoff_hz) energy fraction in est vs target."""
+    if len(est) < 32 or len(target) < 32:
+        return 1.0
+    n = min(len(est), len(target))
+    freqs = np.fft.rfftfreq(n, d=1.0 / float(sample_rate))
+    hi_mask = freqs >= cutoff_hz
+    est_p = np.abs(np.fft.rfft(est[:n].astype(np.float64))) ** 2
+    tgt_p = np.abs(np.fft.rfft(target[:n].astype(np.float64))) ** 2
+    est_frac = float(est_p[hi_mask].sum() / (est_p.sum() + EPS))
+    tgt_frac = float(tgt_p[hi_mask].sum() / (tgt_p.sum() + EPS))
+    return est_frac / max(tgt_frac, 1e-6)
+
+
+def check_intelligibility_gate(summary: dict) -> dict[str, bool]:
+    """Evaluate human-intelligibility pass/fail gates beyond relative SI-SDRi."""
+    out_sdr = summary.get("output_sisdr_db")
+    pesq_wb = summary.get("pesq_wb")
+    estoi = summary.get("estoi")
+    wer_pct = summary.get("whisper_wer_pct")
+    rms_med = summary.get("rms_ratio_median")
+    checks = {
+        "abs_sisdr_ok": out_sdr is not None and float(out_sdr) >= 10.0,
+        "pesq_ok": pesq_wb is not None and float(pesq_wb) >= 2.2,
+        "estoi_ok": estoi is not None and float(estoi) >= 0.72,
+        "wer_ok": wer_pct is None or float(wer_pct) <= 25.0,
+        "rms_ok": rms_med is not None and 0.65 <= float(rms_med) <= 1.35,
+    }
+    checks["passed"] = all(checks.values())
+    return checks
 
 
 def compute_target_absent_suppression_db(est: np.ndarray, mixture: np.ndarray) -> float:
