@@ -9,9 +9,12 @@ const SPEECH_RMS_THRESHOLD: f32 = 0.012;
 const FAMILIAR_MATCH_THRESHOLD: f32 = 0.42;
 const GUEST_MERGE_THRESHOLD: f32 = 0.54;
 const EMA_ALPHA: f32 = 0.42;
-const HYSTERESIS_MARGIN: f32 = 0.06;
+const TARGET_STREAM_THRESHOLD: f32 = 0.14;
+const CONTINUITY_PREV_POS_GATE: f32 = 0.25;
+const CONTINUITY_BONUS_WEIGHT: f32 = 0.08;
+const ABSENT_DEBOUNCE_HOPS: u8 = 3;
 const ONSET_CHUNKS: u8 = 2;
-const RELEASE_CHUNKS: u8 = 4;
+const RELEASE_CHUNKS: u8 = 3;
 const MAX_GUEST_AUDIO_SAMPLES: usize = (MODEL_SAMPLE_RATE as usize) * 12;
 
 #[derive(Debug, Clone)]
@@ -55,17 +58,18 @@ struct GuestCluster {
 #[derive(Debug, Clone)]
 pub struct RoutingDecision {
     pub stem_gains: [f32; 2],
+    pub best_pos_score: f32,
     pub active_labels: Vec<String>,
 }
 
-/// Online familiar-voice presence tracker, guest clusterer, and Pos−Neg stem router.
+/// Online familiar-voice presence tracker, guest clusterer, and direct-window Pos−Neg stem router.
 pub struct SpeakerTracker {
     familiar_presence: HashMap<String, PresenceState>,
     guests: Vec<GuestCluster>,
     next_guest_num: u32,
     selected_ids: HashSet<String>,
-    stem_target_ema: [f32; 2],
-    stem_selected_state: [bool; 2],
+    prev_pos_score: f32,
+    absent_hops: u8,
 }
 
 impl SpeakerTracker {
@@ -75,8 +79,8 @@ impl SpeakerTracker {
             guests: Vec::new(),
             next_guest_num: 1,
             selected_ids: HashSet::new(),
-            stem_target_ema: [0.0, 0.0],
-            stem_selected_state: [false, false],
+            prev_pos_score: 0.0,
+            absent_hops: ABSENT_DEBOUNCE_HOPS,
         }
     }
 
@@ -122,11 +126,13 @@ impl SpeakerTracker {
         Some((g.centroid, g.audio_16k, g.speech_sec.max(1.0)))
     }
 
-    /// Update tracker for one `320 ms` hop given `[stem0_hop, stem1_hop]` and optional CAM++ embeddings.
+    /// Update tracker for one `320 ms` hop given `[stem0_hop, stem1_hop]`, direct-window CAM++
+    /// embeddings, and overlap continuity cosines against the previously selected output.
     pub fn update_hop(
         &mut self,
         stems_hop: &[&[f32]; 2],
         stem_embs: &[Option<&[f32]>; 2],
+        continuity_cos: [f32; 2],
         familiar: &[StoredVoice],
         mute_self: bool,
         now_ms: u64,
@@ -161,8 +167,20 @@ impl SpeakerTracker {
         }
 
         self.decay_inactive_voices(familiar, &active_ids_this_hop, now_ms);
-        let stem_gains = self.compute_stem_gains(stems_hop, stem_embs, &stem_matched_ids, stem_is_self, familiar, mute_self);
-        RoutingDecision { stem_gains, active_labels }
+        let (stem_gains, best_pos_score) = self.compute_stem_gains(
+            stems_hop,
+            stem_embs,
+            &stem_matched_ids,
+            stem_is_self,
+            continuity_cos,
+            familiar,
+            mute_self,
+        );
+        RoutingDecision {
+            stem_gains,
+            best_pos_score,
+            active_labels,
+        }
     }
 
     /// Build the ordered RoomVoice list for Screen 2 (`Listen`):
@@ -302,59 +320,96 @@ impl SpeakerTracker {
         stem_embs: &[Option<&[f32]>; 2],
         matched_ids: &[Option<String>; 2],
         stem_is_self: [bool; 2],
+        continuity_cos: [f32; 2],
         familiar: &[StoredVoice],
         mute_self: bool,
-    ) -> [f32; 2] {
+    ) -> ([f32; 2], f32) {
         let mut gains = [0.0_f32; 2];
-        let all_mode = self.selected_ids.is_empty();
+        if self.selected_ids.is_empty() {
+            for s in 0..2 {
+                if rms(stems_hop[s]) >= SPEECH_RMS_THRESHOLD * 0.5 && !(mute_self && stem_is_self[s]) {
+                    gains[s] = 1.0;
+                }
+            }
+            self.prev_pos_score = 1.0;
+            self.absent_hops = 0;
+            return (gains, 1.0);
+        }
+
+        let mut pos_scores = [-1.0_f32; 2];
+        let mut rank_scores = [f32::NEG_INFINITY; 2];
+        let use_continuity = self.prev_pos_score > CONTINUITY_PREV_POS_GATE;
 
         for s in 0..2 {
-            if rms(stems_hop[s]) < SPEECH_RMS_THRESHOLD * 0.5 {
-                self.stem_target_ema[s] *= 0.7;
-                self.stem_selected_state[s] = false;
+            if rms(stems_hop[s]) < SPEECH_RMS_THRESHOLD * 0.5 || (mute_self && stem_is_self[s]) {
                 continue;
             }
-            if mute_self && stem_is_self[s] {
-                self.stem_selected_state[s] = false;
-                continue;
-            }
-            if all_mode {
-                gains[s] = 1.0;
-                self.stem_selected_state[s] = true;
-                continue;
-            }
-            let raw_margin = self.pos_neg_score(stem_embs[s], matched_ids[s].as_deref(), familiar, mute_self);
-            self.stem_target_ema[s] = EMA_ALPHA * raw_margin + (1.0 - EMA_ALPHA) * self.stem_target_ema[s];
-            let hi = 0.22 + HYSTERESIS_MARGIN * 0.5;
-            let lo = 0.22 - HYSTERESIS_MARGIN * 0.5;
-            if self.stem_selected_state[s] {
-                if self.stem_target_ema[s] < lo {
-                    self.stem_selected_state[s] = false;
-                }
-            } else if self.stem_target_ema[s] > hi {
-                self.stem_selected_state[s] = true;
-            }
-            gains[s] = if self.stem_selected_state[s] { 1.0 } else { 0.0 };
+            let (s_pos, s_neg) =
+                self.pos_neg_pair(stem_embs[s], matched_ids[s].as_deref(), familiar, mute_self);
+            pos_scores[s] = s_pos;
+            let cont_bonus = if use_continuity {
+                CONTINUITY_BONUS_WEIGHT * continuity_cos[s].abs()
+            } else {
+                0.0
+            };
+            rank_scores[s] = s_pos - 0.55 * s_neg + cont_bonus;
         }
-        gains
+
+        let best_s = if rank_scores[0] >= rank_scores[1] { 0 } else { 1 };
+        let best_pos = pos_scores[best_s].max(0.0);
+
+        if self.selected_ids.len() == 1 {
+            if pos_scores[best_s] >= TARGET_STREAM_THRESHOLD {
+                self.absent_hops = 0;
+                gains[best_s] = 1.0;
+            } else if self.absent_hops < ABSENT_DEBOUNCE_HOPS && rank_scores[best_s].is_finite() {
+                self.absent_hops += 1;
+                gains[best_s] = 1.0;
+            } else {
+                self.absent_hops = ABSENT_DEBOUNCE_HOPS;
+            }
+        } else {
+            let mut any_hit = false;
+            for s in 0..2 {
+                if pos_scores[s] >= TARGET_STREAM_THRESHOLD && rank_scores[s] >= 0.08 {
+                    gains[s] = 1.0;
+                    any_hit = true;
+                }
+            }
+            if any_hit {
+                self.absent_hops = 0;
+            } else if self.absent_hops < ABSENT_DEBOUNCE_HOPS && rank_scores[best_s].is_finite() {
+                self.absent_hops += 1;
+                gains[best_s] = 1.0;
+            } else {
+                self.absent_hops = ABSENT_DEBOUNCE_HOPS;
+            }
+        }
+
+        self.prev_pos_score = best_pos;
+        (gains, best_pos)
     }
 
-    fn pos_neg_score(
+    fn pos_neg_pair(
         &self,
         emb: Option<&[f32]>,
         matched_id: Option<&str>,
         familiar: &[StoredVoice],
         mute_self: bool,
-    ) -> f32 {
+    ) -> (f32, f32) {
         let Some(emb) = emb else {
-            return matched_id.map(|id| if self.selected_ids.contains(id) { 0.6 } else { 0.0 }).unwrap_or(0.0);
+            let p = matched_id
+                .map(|id| if self.selected_ids.contains(id) { 0.6 } else { 0.0 })
+                .unwrap_or(0.0);
+            return (p, 0.0);
         };
         let mut best_pos = 0.0_f32;
         let mut best_neg = 0.0_f32;
 
         for fam in familiar {
             let sim = cosine_similarity(emb, &fam.embedding);
-            let is_selected = self.selected_ids.contains(&fam.profile.id) && !(mute_self && fam.profile.is_self);
+            let is_selected =
+                self.selected_ids.contains(&fam.profile.id) && !(mute_self && fam.profile.is_self);
             if is_selected {
                 best_pos = best_pos.max(sim);
             } else {
@@ -369,7 +424,7 @@ impl SpeakerTracker {
                 best_neg = best_neg.max(sim);
             }
         }
-        best_pos - 0.55 * best_neg
+        (best_pos, best_neg)
     }
 }
 
@@ -463,14 +518,24 @@ mod tests {
         assert!(initial.iter().all(|v| v.state == VoiceLiveState::ListeningFor));
 
         // Unknown voice speaks -> creates Guest 1 persistently.
-        tracker.update_hop(&[&loud, &quiet], &[Some(&guest_emb), None], &familiar, false, 320);
+        tracker.update_hop(&[&loud, &quiet], &[Some(&guest_emb), None], [0.0, 0.0], &familiar, false, 320);
         let voices = tracker.build_room_voices(&familiar);
         assert_eq!(voices.len(), 3);
         assert!(voices.iter().any(|v| v.name == "Guest 1" && v.is_guest));
 
-        // Select Mom only -> Guest 1 stem is muted (k=0 silence).
+        // Select Mom only -> after 3-hop absent debounce, Guest 1 stem is muted (k=0 silence).
         tracker.toggle_selection("mom");
-        let dec = tracker.update_hop(&[&loud, &quiet], &[Some(&guest_emb), None], &familiar, false, 640);
+        let mut dec = tracker.update_hop(&[&loud, &quiet], &[Some(&guest_emb), None], [0.0, 0.0], &familiar, false, 640);
+        for step in 1..=3 {
+            dec = tracker.update_hop(
+                &[&loud, &quiet],
+                &[Some(&guest_emb), None],
+                [0.0, 0.0],
+                &familiar,
+                false,
+                640 + step * 320,
+            );
+        }
         assert_eq!(dec.stem_gains, [0.0, 0.0]);
     }
 }

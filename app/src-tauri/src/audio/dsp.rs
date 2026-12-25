@@ -258,7 +258,7 @@ pub fn align_stems_with_inertia(
     swapped
 }
 
-fn signed_norm_corr(a: &[f32], b: &[f32]) -> f32 {
+pub fn signed_norm_corr(a: &[f32], b: &[f32]) -> f32 {
     let mut dot = 0.0_f32;
     let mut ea = 0.0_f32;
     let mut eb = 0.0_f32;
@@ -271,7 +271,7 @@ fn signed_norm_corr(a: &[f32], b: &[f32]) -> f32 {
     if denom < 1e-8 { 0.0 } else { dot / denom }
 }
 
-fn negate_slice(buf: &mut [f32]) {
+pub fn negate_slice(buf: &mut [f32]) {
     for x in buf.iter_mut() {
         *x = -*x;
     }

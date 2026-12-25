@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use ringbuf::traits::{Consumer, Producer};
 
 use crate::audio::dsp::{
-    CROSSFADE_SAMPLES, align_stems_with_inertia, apply_cola_crossfade, rms,
+    CROSSFADE_SAMPLES, apply_cola_crossfade, negate_slice, rms, signed_norm_corr,
 };
 use crate::audio::io::{detect_audio_route, start_audio_io};
 use crate::audio::post::{FeedbackGuard, SoftPeakLimiter, TrebleBoostFilter, blend_ambient};
@@ -24,10 +24,8 @@ use crate::types::{
     MODEL_SAMPLE_RATE, STFT_BINS, VoiceProfile, WINDOW_SAMPLES,
 };
 
-const STEM_EMB_WINDOW: usize = (MODEL_SAMPLE_RATE as usize) * 3; // 3.0 s rolling per-stem buffer
 const ENROLL_MAX_SAMPLES: usize = (MODEL_SAMPLE_RATE as usize) * 30;
 const VAD_RMS_THRESHOLD: f32 = 0.014;
-const PERM_INERTIA_BONUS: f32 = 0.08;
 
 struct EnrollmentBuffer {
     active: bool,
@@ -103,9 +101,9 @@ pub struct StreamProcessor {
     pub input_level: f32,
     sink: Arc<dyn IsolatedAudioSink>,
     mix_window: Vec<f32>,
-    prev_overlap: [Vec<f32>; 2],
+    filled_samples: usize,
+    prev_selected_tail: Vec<f32>,
     prev_out_tail: Vec<f32>,
-    stem_history: [VecDeque<f32>; 2],
     eq: TrebleBoostFilter,
     limiter: SoftPeakLimiter,
     feedback_guard: FeedbackGuard,
@@ -132,9 +130,9 @@ impl StreamProcessor {
             input_level: 0.0,
             sink,
             mix_window: vec![0.0; WINDOW_SAMPLES],
-            prev_overlap: [Vec::new(), Vec::new()],
+            filled_samples: 0,
+            prev_selected_tail: Vec::new(),
             prev_out_tail: vec![0.0; CROSSFADE_SAMPLES],
-            stem_history: [VecDeque::with_capacity(STEM_EMB_WINDOW), VecDeque::with_capacity(STEM_EMB_WINDOW)],
             eq: TrebleBoostFilter::new(Default::default()),
             limiter: SoftPeakLimiter::new(),
             feedback_guard: FeedbackGuard::new(),
@@ -163,6 +161,7 @@ impl StreamProcessor {
         let hop_len = hop_16k.len().min(WINDOW_SAMPLES);
         self.mix_window.copy_within(hop_len..WINDOW_SAMPLES, 0);
         self.mix_window[WINDOW_SAMPLES - hop_len..].copy_from_slice(&hop_16k[..hop_len]);
+        self.filled_samples = (self.filled_samples + hop_len).min(WINDOW_SAMPLES);
         self.processed_ms += ((hop_len as u64) * 1_000) / MODEL_SAMPLE_RATE as u64;
 
         let Ok((mut stems, rtf, latency_ms, mix_spec, n_frames)) =
@@ -175,34 +174,50 @@ impl StreamProcessor {
         self.route.feedback_detected =
             self.feedback_guard.detect(&mix_spec, STFT_BINS, n_frames, self.route.headphones_connected);
 
+        // Score each current 1.6s window's active tail DIRECTLY with CAM++ (no rolling-buffer swap trapping).
+        let active_start = WINDOW_SAMPLES - self.filled_samples;
         let overlap_len = WINDOW_SAMPLES.saturating_sub(hop_len);
-        if !self.prev_overlap[0].is_empty() {
-            align_stems_with_inertia(&self.prev_overlap, &mut stems, overlap_len, PERM_INERTIA_BONUS);
-        }
-        self.prev_overlap = [
-            stems[0][hop_len..WINDOW_SAMPLES].to_vec(),
-            stems[1][hop_len..WINDOW_SAMPLES].to_vec(),
-        ];
+        let cont_cos = if self.prev_selected_tail.len() == overlap_len {
+            [
+                signed_norm_corr(&self.prev_selected_tail, &stems[0][..overlap_len]),
+                signed_norm_corr(&self.prev_selected_tail, &stems[1][..overlap_len]),
+            ]
+        } else {
+            [0.0, 0.0]
+        };
 
+        let emb0 = self.embed_window_if_active(&stems[0][active_start..WINDOW_SAMPLES]);
+        let emb1 = self.embed_window_if_active(&stems[1][active_start..WINDOW_SAMPLES]);
         let s0_hop = &stems[0][WINDOW_SAMPLES - hop_len..];
         let s1_hop = &stems[1][WINDOW_SAMPLES - hop_len..];
-        for (idx, hop) in [s0_hop, s1_hop].iter().enumerate() {
-            push_rolling(&mut self.stem_history[idx], hop, STEM_EMB_WINDOW);
-        }
-
-        let emb0 = self.embed_stem_if_active(0, s0_hop);
-        let emb1 = self.embed_stem_if_active(1, s1_hop);
         let decision = self.tracker.update_hop(
             &[s0_hop, s1_hop],
             &[emb0.as_deref(), emb1.as_deref()],
+            cont_cos,
             self.voicebook.all_stored(),
             self.settings.mute_self,
             self.processed_ms,
         );
 
+        // Sign-lock any selected stem against the previous overlap to prevent 180° COLA cancellation.
+        for s in 0..2 {
+            if decision.stem_gains[s] > 0.0 && cont_cos[s] < 0.0 && cont_cos[s].abs() > 0.5 {
+                negate_slice(&mut stems[s]);
+            }
+        }
+
         let mut isolated = vec![0.0_f32; hop_len];
         for i in 0..hop_len {
-            isolated[i] = decision.stem_gains[0] * s0_hop[i] + decision.stem_gains[1] * s1_hop[i];
+            let src_idx = WINDOW_SAMPLES - hop_len + i;
+            isolated[i] =
+                decision.stem_gains[0] * stems[0][src_idx] + decision.stem_gains[1] * stems[1][src_idx];
+        }
+        if decision.stem_gains[0] > 0.0 || decision.stem_gains[1] > 0.0 {
+            self.prev_selected_tail = (hop_len..WINDOW_SAMPLES)
+                .map(|i| decision.stem_gains[0] * stems[0][i] + decision.stem_gains[1] * stems[1][i])
+                .collect();
+        } else {
+            self.prev_selected_tail.clear();
         }
         apply_cola_crossfade(&self.prev_out_tail, &mut isolated);
         let tail_start = hop_len.saturating_sub(CROSSFADE_SAMPLES);
@@ -310,21 +325,11 @@ impl StreamProcessor {
         Ok(())
     }
 
-    fn embed_stem_if_active(&mut self, idx: usize, hop: &[f32]) -> Option<Vec<f32>> {
-        if rms(hop) < 0.012 || self.stem_history[idx].len() < 4_800 {
+    fn embed_window_if_active(&mut self, active_stem: &[f32]) -> Option<Vec<f32>> {
+        if active_stem.len() < 4_800 || rms(active_stem) < 0.012 {
             return None;
         }
-        let buf: Vec<f32> = self.stem_history[idx].iter().copied().collect();
-        self.backend.embed_speaker(&buf).ok()
-    }
-}
-
-fn push_rolling(deque: &mut VecDeque<f32>, samples: &[f32], cap: usize) {
-    for &s in samples {
-        if deque.len() >= cap {
-            deque.pop_front();
-        }
-        deque.push_back(s);
+        self.backend.embed_speaker(active_stem).ok()
     }
 }
 
