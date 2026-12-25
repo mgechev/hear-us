@@ -136,14 +136,11 @@ class DynamicPITDataset(Dataset):
             noise = self._safe_load(self._noises, rng)
             if noise is not None:
                 noise_fit = fit_or_crop(noise, self._mix_len, rng)
-                mix = mix_at_snr(mix, noise_fit, float(rng.uniform(-3.0, 15.0)))
-
-        if self._noisy and float(rng.random()) < 0.40:
-            mix = apply_mic_eq_coloration(mix, rng)
+                mix, _ = mix_at_snr(mix, noise_fit, float(rng.uniform(-3.0, 15.0)))
 
         peak = max(float(np.max(np.abs(mix))), 1e-6)
         gain = float(rng.uniform(0.35, 0.95)) / peak
-        mix = np.tanh(mix * gain * 1.1).astype(np.float32) / 1.1
+        mix = np.tanh(mix * gain * 1.05).astype(np.float32) / 1.05
         tgt1 = (tgt1 * gain).astype(np.float32)
         tgt2 = (tgt2 * gain).astype(np.float32)
 
@@ -214,6 +211,7 @@ def main() -> None:
     parser.add_argument("--val-manifest", type=Path, required=True)
     parser.add_argument("--aux-paths", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--epochs", type=int, default=160)
     parser.add_argument("--clean-warmup-epochs", type=int, default=8)
     parser.add_argument("--train-samples-per-epoch", type=int, default=8000)
@@ -236,6 +234,10 @@ def main() -> None:
 
     cfg = PITStudentConfig()
     model = VoiceLockPITStudent(cfg).to(device)
+    if args.resume and args.resume.exists():
+        ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
+        model.load_state_dict(ckpt["model"], strict=True)
+        print(f"[resume] Loaded {args.resume}", flush=True)
     if args.compile and device.type == "cuda":
         model.blocks = nn.ModuleList([torch.compile(b) for b in model.blocks])
         print("[compile] Compiled VoiceLockPITStudent blocks", flush=True)
