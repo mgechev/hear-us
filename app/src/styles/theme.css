@@ -1,0 +1,154 @@
+:root {
+  /* Dark-mode-first palette designed for dim restaurants (WCAG AA+ >= 4.5:1 text, >= 3:1 UI) */
+  color-scheme: dark light;
+
+  --bg-canvas: #0b101b;
+  --bg-surface: #131c2e;
+  --bg-surface-elevated: #1b2740;
+  --bg-surface-active: #1d3557;
+  --border-subtle: #2e3e5c;
+  --border-strong: #4b658f;
+
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  --accent: #38bdf8;
+  --accent-strong: #0284c7;
+  --accent-ink: #031524;
+
+  --speaking: #34d399;
+  --speaking-bg: #0c3529;
+  --warning: #fbbf24;
+  --warning-bg: #3b2607;
+  --danger: #fb7185;
+  --danger-bg: #441321;
+
+  --focus-ring: #7dd3fc;
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-pill: 999px;
+
+  accent-color: var(--accent);
+  scrollbar-color: #475569 #131c2e;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg-canvas: #f1f5f9;
+    --bg-surface: #ffffff;
+    --bg-surface-elevated: #e2e8f0;
+    --bg-surface-active: #dbeafe;
+    --border-subtle: #94a3b8;
+    --border-strong: #475569;
+
+    --text-primary: #0f172a;
+    --text-secondary: #1e293b;
+    --text-muted: #475569;
+
+    --accent: #0369a1;
+    --accent-strong: #075985;
+    --accent-ink: #ffffff;
+
+    --speaking: #047857;
+    --speaking-bg: #d1fae5;
+    --warning: #92400e;
+    --warning-bg: #fef3c7;
+    --danger: #be123c;
+    --danger-bg: #ffe4e6;
+
+    --focus-ring: #0369a1;
+    scrollbar-color: #64748b #e2e8f0;
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --bg-canvas: Canvas;
+    --bg-surface: Canvas;
+    --bg-surface-elevated: Canvas;
+    --bg-surface-active: Highlight;
+    --border-subtle: ButtonBorder;
+    --border-strong: CanvasText;
+    --text-primary: CanvasText;
+    --text-secondary: CanvasText;
+    --text-muted: GrayText;
+    --accent: Highlight;
+    --accent-ink: HighlightText;
+    --focus-ring: Highlight;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+:where(button, input, select, a):focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  min-block-size: 48px;
+  min-inline-size: 48px;
+}
+
+/* Native <dialog> scroll containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  width: min(460px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+}
+
+dialog::backdrop {
+  background: rgba(3, 7, 18, 0.78);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.visually-hidden {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
