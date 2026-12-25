@@ -247,8 +247,22 @@ def main() -> None:
     model = VoiceLockPITStudent(cfg).to(device)
     if args.resume and args.resume.exists():
         ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
-        model.load_state_dict(ckpt["model"], strict=True)
-        print(f"[resume] Loaded {args.resume}", flush=True)
+        src_sd = ckpt["model"]
+        dst_sd = model.state_dict()
+        matched = {k: v for k, v in src_sd.items() if k in dst_sd and dst_sd[k].shape == v.shape}
+        res = model.load_state_dict(matched, strict=False)
+        # Near-zero init output projections of any newly added deeper blocks so warm-start starts near identity
+        for b_idx in range(cfg.num_blocks):
+            if f"blocks.{b_idx}.freq_block.proj.weight" not in matched:
+                nn.init.normal_(model.blocks[b_idx].freq_block.proj.weight, std=0.01)
+                nn.init.normal_(model.blocks[b_idx].freq_block.ffn.out_proj.weight, std=0.01)
+                nn.init.normal_(model.blocks[b_idx].time_block.proj.weight, std=0.01)
+                nn.init.normal_(model.blocks[b_idx].time_block.ffn.out_proj.weight, std=0.01)
+        print(
+            f"[resume] Warm-started {len(matched)}/{len(dst_sd)} tensors from {args.resume} "
+            f"(missing={len(res.missing_keys)})",
+            flush=True,
+        )
     if args.compile and device.type == "cuda":
         model.blocks = nn.ModuleList([torch.compile(b) for b in model.blocks])
         print("[compile] Compiled VoiceLockPITStudent blocks", flush=True)
