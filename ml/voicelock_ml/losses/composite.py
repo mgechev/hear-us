@@ -73,7 +73,7 @@ class VoiceLockTeacherLoss(nn.Module):
         n_pres = present.sum().clamp_min(1.0)
         n_abs = absent.sum().clamp_min(1.0)
 
-        per_ex_sdr = 0.7 * si_sdr_loss(output.isolated_wav, target) + 0.3 * snr_loss(output.isolated_wav, target)
+        per_ex_sdr = 0.85 * si_sdr_loss(output.isolated_wav, target) + 0.15 * snr_loss(output.isolated_wav, target)
         sisdr_term = (per_ex_sdr * present).sum() / n_pres
         stft_term = (self.mr_stft(output.isolated_wav, target) * present).sum() / n_pres
         sil_term = (silence_suppression_loss(output.isolated_wav, mixture) * absent).sum() / n_abs

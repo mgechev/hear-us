@@ -76,7 +76,8 @@ class StudentConfig:
     conv_kernel: int = 4
     spk_emb_dim: int = DEFAULT_SPK_EMB_DIM
     prompt_frames: int = 16
-    lookahead_frames: int = STREAM_LOOKAHEAD_FRAMES
+    lookahead_frames: int | None = STREAM_LOOKAHEAD_FRAMES
     teacher_emb_dim: int = 128
     use_pretrained_campp: bool = False
+    use_high_res_bands: bool = False
     dropout: float = 0.0

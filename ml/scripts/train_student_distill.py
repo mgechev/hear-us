@@ -153,6 +153,8 @@ def main() -> None:
     parser.add_argument("--val-manifest", type=Path, required=True)
     parser.add_argument("--aux-paths", type=Path, required=True)
     parser.add_argument("--kd-cache", type=Path, default=None)
+    parser.add_argument("--init-from-teacher", type=Path, default=None)
+    parser.add_argument("--pro", action="store_true", help="High-capacity 6-block emb=128 41-band Student-Pro (~15MB FP16, RTF 0.19)")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=65)
     parser.add_argument("--clean-warmup-epochs", type=int, default=8)
@@ -175,13 +177,35 @@ def main() -> None:
         torch.set_float32_matmul_precision("high")
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
 
-    s_cfg = StudentConfig(use_pretrained_campp=True)
+    s_cfg = (
+        StudentConfig(
+            emb_dim=128,
+            num_blocks=6,
+            ffn_dim=256,
+            prompt_frames=24,
+            lookahead_frames=None,
+            use_pretrained_campp=True,
+            use_high_res_bands=True,
+            dropout=0.05,
+        )
+        if args.pro
+        else StudentConfig(use_pretrained_campp=True)
+    )
     student = VoiceLockStudent(s_cfg).to(device)
+    if args.init_from_teacher and args.init_from_teacher.exists():
+        ckpt = torch.load(args.init_from_teacher, map_location="cpu", weights_only=False)
+        src_sd = {k: v for k, v in ckpt["model"].items() if not k.startswith("wavlm.")}
+        res = student.load_state_dict(src_sd, strict=False)
+        print(
+            f"[warm-start] Loaded {len(src_sd)} tensors from {args.init_from_teacher} "
+            f"(missing={len(res.missing_keys)} unexpected={len(res.unexpected_keys)})",
+            flush=True,
+        )
     if args.compile and device.type == "cuda":
         student.blocks = nn.ModuleList([torch.compile(b) for b in student.blocks])
         print("[compile] Compiled VoiceLockStudent blocks", flush=True)
     n_train = sum(p.numel() for p in student.parameters() if p.requires_grad)
-    print(f"[student-kd] trainable_params={n_train/1e6:.2f}M blocks={s_cfg.num_blocks} emb={s_cfg.emb_dim}", flush=True)
+    print(f"[student-kd] trainable_params={n_train/1e6:.2f}M blocks={s_cfg.num_blocks} emb={s_cfg.emb_dim} high_res={s_cfg.use_high_res_bands}", flush=True)
 
     train_ds, train_loader, val_loader = _build_dynamic_loaders(
         args, "clean" if args.clean_warmup_epochs > 0 else "noisy"
@@ -239,8 +263,8 @@ def main() -> None:
                             k["mixture"], k["pos_enrolls"], k["pos_mask"],
                             k["neg_enrolls"], k["neg_mask"],
                         )
-                        gt_s = (0.7 * si_sdr_loss(k_out.isolated_wav, k["target"]) + 0.3 * snr_loss(k_out.isolated_wav, k["target"])).mean()
-                        kd_s = (0.7 * si_sdr_loss(k_out.isolated_wav, k["teacher_iso"]) + 0.3 * snr_loss(k_out.isolated_wav, k["teacher_iso"])).mean()
+                        gt_s = (0.85 * si_sdr_loss(k_out.isolated_wav, k["target"]) + 0.15 * snr_loss(k_out.isolated_wav, k["target"])).mean()
+                        kd_s = (0.85 * si_sdr_loss(k_out.isolated_wav, k["teacher_iso"]) + 0.15 * snr_loss(k_out.isolated_wav, k["teacher_iso"])).mean()
                         stft_l = 0.5 * mr_stft(k_out.isolated_wav, k["target"]).mean() + 0.5 * mr_stft(k_out.isolated_wav, k["teacher_iso"]).mean()
                         res_l = mr_stft(k_out.residual_wav, k["teacher_res"]).mean()
                         kd_loss = 0.5 * gt_s + 0.5 * kd_s + 2.0 * stft_l + 0.25 * res_l

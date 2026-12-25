@@ -135,6 +135,11 @@ def _export_coreml(student: VoiceLockStudent, out_dir: Path) -> Path | None:
         wrapper = StudentExportWrapper(student).eval().cpu()
         dummy = _dummy_student_inputs(student.cfg)
         ep = torch.export.export(wrapper, dummy).run_decompositions({})
+        for node in list(ep.graph.nodes):
+            if node.op == "call_function" and "alias" in str(node.target):
+                node.replace_all_uses_with(node.args[0])
+                ep.graph.erase_node(node)
+        ep.graph.lint()
         mlmodel = ct.convert(
             ep,
             outputs=[

@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from voicelock_ml.config import StudentConfig
-from voicelock_ml.models.band_split import STUDENT_BAND_WIDTHS, BandSplit
+from voicelock_ml.models.band_split import STUDENT_BAND_WIDTHS, TEACHER_BAND_WIDTHS, BandSplit
 from voicelock_ml.models.heads import DualSpectralHead, SpeakerPresenceHead
 from voicelock_ml.models.prompt_utils import encode_candidate_embeddings, encode_prompt_bank
 from voicelock_ml.models.speaker_encoder import OnDeviceSpeakerEncoder, PretrainedCAMPPlusEncoder
@@ -22,9 +22,10 @@ class VoiceLockStudent(nn.Module):
         super().__init__()
         self.cfg = config or StudentConfig()
         audio = self.cfg.audio
+        band_widths = TEACHER_BAND_WIDTHS if self.cfg.use_high_res_bands else STUDENT_BAND_WIDTHS
 
         self.stft = ComplexSTFT(audio.n_fft, audio.hop_length, audio.win_length)
-        self.band_split = BandSplit(STUDENT_BAND_WIDTHS, self.cfg.emb_dim, audio.n_freq_bins)
+        self.band_split = BandSplit(band_widths, self.cfg.emb_dim, audio.n_freq_bins)
         self.speaker_encoder = (
             PretrainedCAMPPlusEncoder(
                 emb_dim=self.cfg.spk_emb_dim,
@@ -50,12 +51,12 @@ class VoiceLockStudent(nn.Module):
                     conv_kernel=self.cfg.conv_kernel,
                     dropout=self.cfg.dropout,
                     lookahead_frames=self.cfg.lookahead_frames,
-                    num_bands=len(STUDENT_BAND_WIDTHS),
+                    num_bands=len(band_widths),
                 )
                 for _ in range(self.cfg.num_blocks)
             ]
         )
-        self.spectral_head = DualSpectralHead(STUDENT_BAND_WIDTHS, self.cfg.emb_dim, audio.n_freq_bins)
+        self.spectral_head = DualSpectralHead(band_widths, self.cfg.emb_dim, audio.n_freq_bins)
         self.presence_time_enc = AxisAttentionBlock(
             emb_dim=self.cfg.emb_dim,
             num_heads=self.cfg.num_heads,
