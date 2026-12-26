@@ -59,16 +59,25 @@ export function EnrollDialog(props: EnrollDialogProps) {
         void props.onCancel();
       }}
     >
-      <h1 id="enroll-dialog-title" style={{ margin: "0 0 14px", "font-size": "1.35rem" }}>
-        {props.renewTarget ? `Renew Voice: ${props.renewTarget.name}` : "Teach a New Voice"}
-      </h1>
-
-      <WaveformMeter enrollment={props.enrollment} />
-
+      <div class="sheet-grabber" aria-hidden="true" />
       <form onSubmit={handleSubmit}>
+        <div class="sheet-header">
+          <button type="button" class="sheet-nav-btn" onClick={() => void props.onCancel()}>
+            Cancel
+          </button>
+          <h1 id="enroll-dialog-title" class="sheet-title">
+            {props.renewTarget ? `Renew ${props.renewTarget.name}` : "New Voice"}
+          </h1>
+          <button type="submit" class="sheet-nav-btn primary" disabled={!canSave()}>
+            {saving() ? "Saving…" : "Save"}
+          </button>
+        </div>
+
+        <WaveformMeter enrollment={props.enrollment} />
+
         <Show when={!props.renewTarget}>
           <div class="field-group">
-            <label for="voice-name-input" style={{ "font-weight": "700" }}>
+            <label for="voice-name-input" class="field-label">
               Person&apos;s Name
             </label>
             <input
@@ -80,62 +89,43 @@ export function EnrollDialog(props: EnrollDialogProps) {
               value={name()}
               onInput={(e) => setName(e.currentTarget.value)}
               required
-              autofocus
             />
           </div>
 
-          <label class="checkbox-label" for="voice-is-self-checkbox">
+          <label class="ios-switch-row" for="voice-is-self-checkbox">
+            <span>This is my own voice</span>
             <input
               id="voice-is-self-checkbox"
               type="checkbox"
               checked={isSelf()}
               onChange={(e) => setIsSelf(e.currentTarget.checked)}
             />
-            <span>This is my own voice (enables Mute My Voice)</span>
           </label>
         </Show>
 
         <Show when={props.renewTarget}>
-          <fieldset
-            style={{
-              border: "1px solid var(--border-subtle)",
-              "border-radius": "12px",
-              padding: "12px",
-              "margin-top": "14px",
-            }}
-          >
-            <legend style={{ "font-weight": "700", padding: "0 6px" }}>Update Mode</legend>
-            <label class="checkbox-label" for="renew-append-radio">
-              <input
-                id="renew-append-radio"
-                type="radio"
-                name="renew-mode"
-                checked={appendMode()}
-                onChange={() => setAppendMode(true)}
-              />
-              <span>Add more samples (recommended)</span>
-            </label>
-            <label class="checkbox-label" for="renew-replace-radio">
-              <input
-                id="renew-replace-radio"
-                type="radio"
-                name="renew-mode"
-                checked={!appendMode()}
-                onChange={() => setAppendMode(false)}
-              />
-              <span>Re-record from scratch</span>
-            </label>
-          </fieldset>
+          <div class="field-group">
+            <span class="field-label">Update Mode</span>
+            <div class="ios-segmented" role="group" aria-label="Renew mode">
+              <button
+                type="button"
+                class="ios-seg-btn"
+                aria-pressed={appendMode() ? "true" : "false"}
+                onClick={() => setAppendMode(true)}
+              >
+                Add Samples
+              </button>
+              <button
+                type="button"
+                class="ios-seg-btn"
+                aria-pressed={!appendMode() ? "true" : "false"}
+                onClick={() => setAppendMode(false)}
+              >
+                Re-Record
+              </button>
+            </div>
+          </div>
         </Show>
-
-        <div class="dialog-actions">
-          <button type="button" class="btn" onClick={() => void props.onCancel()}>
-            Cancel
-          </button>
-          <button type="submit" class="btn btn-primary" disabled={!canSave()}>
-            {saving() ? "Saving…" : "Save Voice"}
-          </button>
-        </div>
       </form>
     </dialog>
   );

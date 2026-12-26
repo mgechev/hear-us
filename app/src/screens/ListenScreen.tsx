@@ -1,14 +1,12 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
-import { AudioRoutePill } from "../components/AudioRoutePill";
-import { SaveGuestDialog, SettingsDialog } from "../components/Dialogs";
-import { ChevronIcon, PauseIcon, PlayIcon, SettingsIcon, SlidersIcon } from "../components/Icons";
+import { SaveGuestDialog } from "../components/Dialogs";
+import { AlertIcon, HeadphonesIcon, PauseIcon, PlayIcon, SpeakerIcon } from "../components/Icons";
 import { VoiceCard } from "../components/VoiceCard";
 import {
   clearGuests,
   promoteGuest,
   selectAllVoices,
   setIsolationStrength,
-  setPreferBluetoothMic,
   setTrebleBoost,
   status,
   toggleListening,
@@ -17,229 +15,215 @@ import {
 } from "../state/store";
 import type { RoomVoice, TrebleBoost } from "../types";
 
+const METER_WEIGHTS = [0.45, 0.72, 1.0, 0.88, 0.62, 0.94, 0.78, 0.52];
+
 export function ListenScreen() {
-  const [controlsOpen, setControlsOpen] = createSignal(true);
-  const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [guestToSave, setGuestToSave] = createSignal<RoomVoice | null>(null);
 
   const hasSelfVoice = createMemo(() => status().room_voices.some((v) => v.is_self));
   const hasGuests = createMemo(() => status().room_voices.some((v) => v.is_guest));
 
-  const activeOrSelected = createMemo(() =>
-    status().room_voices.filter((v) => v.state === "speaking" || v.selected),
-  );
-  const quietVoices = createMemo(() =>
-    status().room_voices.filter((v) => v.state === "quiet" && !v.selected),
-  );
-  const waitingFamiliar = createMemo(() =>
-    status().room_voices.filter((v) => v.state === "listening_for" && !v.selected),
-  );
-
   const strengthPct = () => Math.round(status().settings.isolation_strength * 100);
+  const sliderFillPct = () => `${((strengthPct() - 50) / 50) * 100}%`;
+
+  const route = () => status().route;
 
   return (
-    <section aria-label="Active listening">
-      <div class="status-bar">
-        <div class="live-indicator">
-          <span class={`live-led ${status().listening ? "" : "paused"}`} aria-hidden="true" />
-          <div class="live-text-stack">
-            <span class="live-label">{status().listening ? "Active Listening" : "Paused"}</span>
-            <span class="live-sub mono-tabular">
-              {status().latency_ms > 0
-                ? `${status().latency_ms.toFixed(0)} ms · RTF ${status().rtf.toFixed(2)}`
-                : status().model_name}
+    <div class="main-scroll">
+      {/* Hero Transport & Audio Route Inset Card */}
+      <section class="ios-section" aria-label="Listening status">
+        <div class="ios-card">
+          <div class="hero-top-row">
+            <div class="hero-status-left">
+              <span class={`live-led ${status().listening ? "" : "paused"}`} aria-hidden="true" />
+              <div class="hero-status-text">
+                <span class="hero-title">
+                  {status().listening ? "Listening" : "Paused"}
+                </span>
+                <div
+                  class={`mini-meter ${status().listening ? "" : "paused"}`}
+                  aria-label={`Mic level ${Math.round(status().input_level * 100)} percent`}
+                >
+                  <For each={METER_WEIGHTS}>
+                    {(w) => (
+                      <span
+                        class="mini-meter-bar"
+                        style={{
+                          height: `${
+                            status().listening
+                              ? Math.max(3, Math.round(status().input_level * w * 14))
+                              : 3
+                          }px`,
+                        }}
+                      />
+                    )}
+                  </For>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              class={`ios-capsule-btn ${status().listening ? "" : "primary"}`}
+              aria-pressed={!status().listening ? "true" : "false"}
+              onClick={() => void toggleListening()}
+            >
+              <Show when={status().listening} fallback={<PlayIcon />}>
+                <PauseIcon />
+              </Show>
+              <span>{status().listening ? "Pause" : "Resume"}</span>
+            </button>
+          </div>
+
+          <div class="ios-divider" />
+
+          <div class="hero-route-row">
+            <div class="hero-route-left">
+              <Show when={route().headphones_connected} fallback={<SpeakerIcon />}>
+                <HeadphonesIcon />
+              </Show>
+              <span class="hero-route-name">
+                {route().input_name} → {route().output_name}
+              </span>
+            </div>
+            <span class="hero-latency-tag mono-tabular">
+              {status().latency_ms > 0 ? `${status().latency_ms.toFixed(0)} ms` : "Ready"}
             </span>
           </div>
-        </div>
 
-        <button
-          type="button"
-          class={`btn ${status().listening ? "" : "btn-primary"}`}
-          aria-pressed={!status().listening ? "true" : "false"}
-          onClick={() => void toggleListening()}
-        >
-          <Show when={status().listening} fallback={<PlayIcon />}>
-            <PauseIcon />
+          <Show when={route().feedback_detected}>
+            <div role="alert" class="ios-inline-alert danger">
+              <AlertIcon />
+              <span>Feedback detected — output muted. Connect AirPods or wired headphones.</span>
+            </div>
           </Show>
-          <span>{status().listening ? "Pause" : "Resume"}</span>
-        </button>
-      </div>
 
-      <AudioRoutePill route={status().route} />
+          <Show when={!route().headphones_connected && !route().feedback_detected}>
+            <div role="status" class="ios-inline-alert">
+              <HeadphonesIcon />
+              <span>Connect AirPods or wired headphones to hear isolated voices without echo.</span>
+            </div>
+          </Show>
+        </div>
+      </section>
 
-      <div class="quick-actions" role="group" aria-label="Voice selection shortcuts">
-        <button
-          type="button"
-          class="btn btn-pill"
-          aria-pressed={status().all_voices_mode ? "true" : "false"}
-          onClick={() => void selectAllVoices()}
-        >
-          All Voices
-        </button>
-
-        <Show when={hasSelfVoice()}>
-          <button
-            type="button"
-            class="btn btn-pill"
-            aria-pressed={status().settings.mute_self ? "true" : "false"}
-            onClick={() => void toggleMuteSelf()}
-          >
-            Mute My Voice
-          </button>
-        </Show>
-
-        <Show when={hasGuests()}>
-          <button type="button" class="btn btn-pill" onClick={() => void clearGuests()}>
-            Clear Guests
-          </button>
-        </Show>
-      </div>
-
-      <Show
-        when={status().room_voices.length > 0}
-        fallback={
-          <div class="empty-state">
-            <p style={{ margin: "0 0 6px", "font-weight": "600", color: "var(--text-primary)" }}>
-              Listening to the room
-            </p>
-            <p style={{ margin: 0, color: "var(--text-muted)" }}>
-              Unfamiliar speakers appear as Guest 1, Guest 2, etc., or teach familiar people in the Voices tab.
-            </p>
-          </div>
-        }
-      >
-        <Show when={activeOrSelected().length > 0}>
-          <h2 class="section-heading">Speaking &amp; Focused</h2>
-          <ul class="voice-grid" role="list">
-            <For each={activeOrSelected()}>
-              {(voice) => (
-                <VoiceCard
-                  voice={voice}
-                  onToggle={(v) => void toggleVoiceSelection(v.id, v.name)}
-                  onSaveGuest={(v) => setGuestToSave(v)}
-                />
-              )}
-            </For>
-          </ul>
-        </Show>
-
-        <Show when={quietVoices().length > 0}>
-          <h2 class="section-heading">Recently Heard</h2>
-          <ul class="voice-grid" role="list">
-            <For each={quietVoices()}>
-              {(voice) => (
-                <VoiceCard
-                  voice={voice}
-                  onToggle={(v) => void toggleVoiceSelection(v.id, v.name)}
-                  onSaveGuest={(v) => setGuestToSave(v)}
-                />
-              )}
-            </For>
-          </ul>
-        </Show>
-
-        <Show when={waitingFamiliar().length > 0}>
-          <h2 class="section-heading">Saved Voices — Tap to Pre-Select</h2>
-          <ul class="voice-grid" role="list">
-            <For each={waitingFamiliar()}>
-              {(voice) => (
-                <VoiceCard
-                  voice={voice}
-                  onToggle={(v) => void toggleVoiceSelection(v.id, v.name)}
-                  onSaveGuest={(v) => setGuestToSave(v)}
-                />
-              )}
-            </For>
-          </ul>
-        </Show>
-      </Show>
-
-      <div class="control-strip">
-        <div class="control-strip-header">
-          <button
-            type="button"
-            class="strip-toggle-btn"
-            aria-expanded={controlsOpen() ? "true" : "false"}
-            onClick={() => setControlsOpen((v) => !v)}
-          >
-            <SlidersIcon />
-            <span>Output Controls</span>
-            <ChevronIcon open={controlsOpen()} />
-          </button>
-
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label="Audio and model settings"
-            onClick={() => setSettingsOpen(true)}
-          >
-            <SettingsIcon />
-          </button>
+      {/* Voices in the Room (iOS Inset Grouped List) */}
+      <section class="ios-section" aria-label="Voices in the room">
+        <div class="ios-section-header">
+          <h2 class="ios-section-title">Voices in the Room</h2>
+          <Show when={hasGuests()}>
+            <button type="button" class="ios-text-action" onClick={() => void clearGuests()}>
+              Clear Guests
+            </button>
+          </Show>
         </div>
 
-        <Show when={controlsOpen()}>
-          <div class="control-strip-body">
-            <div class="slider-row">
-              <div class="slider-label-row">
-                <label for="isolation-strength-slider">Isolation Strength</label>
-                <span class="slider-value mono-tabular">{strengthPct()}%</span>
-              </div>
-              <input
-                id="isolation-strength-slider"
-                type="range"
-                min="50"
-                max="100"
-                step="1"
-                value={strengthPct()}
-                onInput={(e) => setIsolationStrength(Number(e.currentTarget.value) / 100, false)}
-                onChange={(e) => setIsolationStrength(Number(e.currentTarget.value) / 100, true)}
-              />
-              <div class="slider-ticks">
-                <span>Natural 50%</span>
-                <span>Max Focus 100%</span>
-              </div>
-            </div>
+        <div class="ios-segmented" role="group" aria-label="Focus mode">
+          <button
+            type="button"
+            class="ios-seg-btn"
+            aria-pressed={status().all_voices_mode ? "true" : "false"}
+            onClick={() => void selectAllVoices()}
+          >
+            All Voices
+          </button>
+          <Show when={hasSelfVoice()}>
+            <button
+              type="button"
+              class="ios-seg-btn"
+              aria-pressed={status().settings.mute_self ? "true" : "false"}
+              onClick={() => void toggleMuteSelf()}
+            >
+              Mute My Voice
+            </button>
+          </Show>
+        </div>
 
-            <div>
-              <div
-                style={{
-                  "font-size": "0.85rem",
-                  "font-weight": "500",
-                  color: "var(--text-secondary)",
-                  "margin-bottom": "8px",
-                }}
-              >
-                Clarity / Treble Boost (2–6 kHz)
+        <div class="ios-card">
+          <Show
+            when={status().room_voices.length > 0}
+            fallback={
+              <div class="ios-empty">
+                <strong>Listening for voices</strong>
+                Anyone who speaks appears here as Guest 1, Guest 2, or teach familiar people in the Voices tab.
               </div>
-              <div class="segmented-row" role="group" aria-label="Clarity treble boost">
-                {(["off", "mild", "strong"] as TrebleBoost[]).map((level) => (
-                  <button
-                    type="button"
-                    class="segment-btn"
-                    aria-pressed={status().settings.treble_boost === level ? "true" : "false"}
-                    onClick={() => setTrebleBoost(level)}
-                  >
-                    {level === "off" ? "Off" : level === "mild" ? "Mild" : "Strong"}
-                  </button>
-                ))}
-              </div>
+            }
+          >
+            <ul class="ios-list" role="list">
+              <For each={status().room_voices}>
+                {(voice) => (
+                  <VoiceCard
+                    voice={voice}
+                    onToggle={(v) => void toggleVoiceSelection(v.id, v.name)}
+                    onSaveGuest={(v) => setGuestToSave(v)}
+                  />
+                )}
+              </For>
+            </ul>
+          </Show>
+        </div>
+      </section>
+
+      {/* Output Sound Controls (Native iOS Inset Grouped Rows) */}
+      <section class="ios-section" aria-label="Output sound controls">
+        <div class="ios-section-header">
+          <h2 class="ios-section-title">Output</h2>
+        </div>
+
+        <div class="ios-card">
+          <div class="ios-control-row">
+            <div class="ios-control-head">
+              <label for="isolation-strength-slider" class="ios-control-label">
+                Voice Isolation
+              </label>
+              <span class="ios-control-val mono-tabular">{strengthPct()}%</span>
+            </div>
+            <input
+              id="isolation-strength-slider"
+              class="ios-slider"
+              type="range"
+              min="50"
+              max="100"
+              step="1"
+              value={strengthPct()}
+              style={{ "--slider-pct": sliderFillPct() }}
+              onInput={(e) => setIsolationStrength(Number(e.currentTarget.value) / 100, false)}
+              onChange={(e) => setIsolationStrength(Number(e.currentTarget.value) / 100, true)}
+            />
+            <div class="ios-slider-ticks">
+              <span>Natural</span>
+              <span>Max Focus</span>
             </div>
           </div>
-        </Show>
-      </div>
+
+          <div class="ios-divider" />
+
+          <div class="ios-control-row">
+            <div class="ios-control-head">
+              <span class="ios-control-label">Clarity Boost</span>
+              <span class="hero-latency-tag mono-tabular">2–6 kHz</span>
+            </div>
+            <div class="ios-segmented" role="group" aria-label="Clarity treble boost">
+              {(["off", "mild", "strong"] as TrebleBoost[]).map((level) => (
+                <button
+                  type="button"
+                  class="ios-seg-btn"
+                  aria-pressed={status().settings.treble_boost === level ? "true" : "false"}
+                  onClick={() => setTrebleBoost(level)}
+                >
+                  {level === "off" ? "Off" : level === "mild" ? "Mild" : "Strong"}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
 
       <SaveGuestDialog
         guest={guestToSave()}
         onConfirm={promoteGuest}
         onClose={() => setGuestToSave(null)}
       />
-
-      <SettingsDialog
-        open={settingsOpen()}
-        status={status()}
-        onToggleBluetoothMic={async (enabled) => setPreferBluetoothMic(enabled)}
-        onClose={() => setSettingsOpen(false)}
-      />
-    </section>
+    </div>
   );
 }

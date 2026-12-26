@@ -1,10 +1,21 @@
-import { Show, createEffect } from "solid-js";
-import { HeadphonesIcon, UsersIcon } from "./components/Icons";
+import { Show, createEffect, createSignal } from "solid-js";
+import { SettingsDialog } from "./components/Dialogs";
+import { HeadphonesIcon, SettingsIcon, UsersIcon } from "./components/Icons";
 import { ListenScreen } from "./screens/ListenScreen";
 import { VoicesScreen } from "./screens/VoicesScreen";
-import { activeTab, announcement, cleanupStore, initStore, setActiveTab } from "./state/store";
+import {
+  activeTab,
+  announcement,
+  cleanupStore,
+  initStore,
+  setActiveTab,
+  setPreferBluetoothMic,
+  status,
+} from "./state/store";
 
 export function App() {
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+
   createEffect(
     () => true,
     () => {
@@ -19,11 +30,16 @@ export function App() {
         Skip to main content
       </a>
 
-      <header class="top-header">
-        <div class="brand-group">
-          <h1 class="brand-title">HearUs</h1>
-          <span class="brand-sub">{activeTab() === "listen" ? "Live Focus" : "Voicebook"}</span>
-        </div>
+      <header class="ios-navbar">
+        <h1 class="ios-large-title">{activeTab() === "listen" ? "HearUs" : "Voices"}</h1>
+        <button
+          type="button"
+          class="ios-nav-btn"
+          aria-label="Audio settings"
+          onClick={() => setSettingsOpen(true)}
+        >
+          <SettingsIcon />
+        </button>
       </header>
 
       <main id="main-content" tabindex="-1">
@@ -32,25 +48,32 @@ export function App() {
         </Show>
       </main>
 
-      <nav class="bottom-nav" aria-label="Primary">
-        <div class="bottom-nav-inner">
+      <SettingsDialog
+        open={settingsOpen()}
+        status={status()}
+        onToggleBluetoothMic={async (enabled) => setPreferBluetoothMic(enabled)}
+        onClose={() => setSettingsOpen(false)}
+      />
+
+      <nav class="ios-tabbar" aria-label="Primary">
+        <div class="ios-tabbar-inner">
           <button
             type="button"
-            class="nav-tab"
+            class="ios-tab-item"
             aria-current={activeTab() === "listen" ? "page" : undefined}
             onClick={() => setActiveTab("listen")}
           >
             <HeadphonesIcon />
-            <span>Listen</span>
+            <span class="ios-tab-label">Listen</span>
           </button>
           <button
             type="button"
-            class="nav-tab"
+            class="ios-tab-item"
             aria-current={activeTab() === "voices" ? "page" : undefined}
             onClick={() => setActiveTab("voices")}
           >
             <UsersIcon />
-            <span>Voices</span>
+            <span class="ios-tab-label">Voices</span>
           </button>
         </div>
       </nav>

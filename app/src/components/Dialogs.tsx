@@ -43,15 +43,26 @@ export function SaveGuestDialog(props: SaveGuestDialogProps) {
         props.onClose();
       }}
     >
-      <h1 id="save-guest-title" style={{ margin: "0 0 12px", "font-size": "1.3rem" }}>
-        Save {props.guest?.name ?? "Guest"} to Voicebook
-      </h1>
-      <p style={{ margin: "0 0 12px", color: "var(--text-secondary)" }}>
-        Give this voice a permanent name so HearUs recognizes them next time.
-      </p>
+      <div class="sheet-grabber" aria-hidden="true" />
       <form onSubmit={handleSubmit}>
+        <div class="sheet-header">
+          <button type="button" class="sheet-nav-btn" onClick={() => props.onClose()}>
+            Cancel
+          </button>
+          <h1 id="save-guest-title" class="sheet-title">
+            Save {props.guest?.name ?? "Guest"}
+          </h1>
+          <button type="submit" class="sheet-nav-btn primary" disabled={!name().trim()}>
+            Save
+          </button>
+        </div>
+
+        <p style={{ margin: "0 0 12px", color: "var(--text-secondary)", "font-size": "14px" }}>
+          Give this voice a name so HearUs recognizes them automatically next time.
+        </p>
+
         <div class="field-group">
-          <label for="guest-name-input" style={{ "font-weight": "700" }}>
+          <label for="guest-name-input" class="field-label">
             Name
           </label>
           <input
@@ -63,26 +74,18 @@ export function SaveGuestDialog(props: SaveGuestDialogProps) {
             value={name()}
             onInput={(e) => setName(e.currentTarget.value)}
             required
-            autofocus
           />
         </div>
-        <label class="checkbox-label" for="guest-self-check">
+
+        <label class="ios-switch-row" for="guest-self-check">
+          <span>This is my own voice</span>
           <input
             id="guest-self-check"
             type="checkbox"
             checked={isSelf()}
             onChange={(e) => setIsSelf(e.currentTarget.checked)}
           />
-          <span>This is my own voice</span>
         </label>
-        <div class="dialog-actions">
-          <button type="button" class="btn" onClick={() => props.onClose()}>
-            Cancel
-          </button>
-          <button type="submit" class="btn btn-primary" disabled={!name().trim()}>
-            Save Voice
-          </button>
-        </div>
       </form>
     </dialog>
   );
@@ -119,25 +122,34 @@ export function ConfirmDeleteDialog(props: ConfirmDeleteDialogProps) {
         props.onClose();
       }}
     >
-      <h1 id="delete-voice-title" style={{ margin: "0 0 10px", "font-size": "1.3rem" }}>
+      <div class="sheet-grabber" aria-hidden="true" />
+      <h1 id="delete-voice-title" class="sheet-title" style={{ "margin-bottom": "8px" }}>
         Delete &ldquo;{props.profileName}&rdquo;?
       </h1>
-      <p style={{ margin: "0 0 18px", color: "var(--text-secondary)" }}>
+      <p
+        style={{
+          margin: "0 0 18px",
+          color: "var(--text-secondary)",
+          "font-size": "14px",
+          "text-align": "center",
+        }}
+      >
         This removes their saved voiceprint and preview clip from this device.
       </p>
-      <div class="dialog-actions">
-        <button type="button" class="btn" autofocus onClick={() => props.onClose()}>
+      <div class="dialog-actions" style={{ display: "grid", "grid-template-columns": "1fr 1fr" }}>
+        <button type="button" class="ios-capsule-btn" autofocus onClick={() => props.onClose()}>
           Cancel
         </button>
         <button
           type="button"
-          class="btn btn-danger"
+          class="profile-mini-btn danger"
+          style={{ height: "36px", "border-radius": "9999px", "font-size": "14px" }}
           onClick={async () => {
             await props.onConfirm();
             props.onClose();
           }}
         >
-          Delete Voice
+          Delete
         </button>
       </div>
     </dialog>
@@ -176,21 +188,33 @@ export function SettingsDialog(props: SettingsDialogProps) {
         props.onClose();
       }}
     >
-      <h1 id="settings-title" style={{ margin: "0 0 14px", "font-size": "1.35rem" }}>
-        Audio &amp; Engine Settings
-      </h1>
+      <div class="sheet-grabber" aria-hidden="true" />
+      <div class="sheet-header">
+        <span style={{ "min-width": "64px" }} aria-hidden="true" />
+        <h1 id="settings-title" class="sheet-title">
+          Audio Settings
+        </h1>
+        <button
+          type="button"
+          class="sheet-nav-btn primary"
+          autofocus
+          onClick={() => props.onClose()}
+        >
+          Done
+        </button>
+      </div>
 
-      <label class="checkbox-label" for="bt-mic-override">
+      <label class="ios-switch-row" for="bt-mic-override">
+        <span>Use Bluetooth Headset Mic</span>
         <input
           id="bt-mic-override"
           type="checkbox"
           checked={props.status.settings.prefer_bluetooth_mic}
           onChange={(e) => void props.onToggleBluetoothMic(e.currentTarget.checked)}
         />
-        <span>Use Bluetooth Headset Mic (Lower Quality)</span>
       </label>
-      <p style={{ margin: "4px 0 16px", color: "var(--text-muted)", "font-size": "0.9rem" }}>
-        Off by default so iPhone captures 48 kHz audio from the built-in mic while AirPods play wideband A2DP audio.
+      <p style={{ margin: "6px 4px 0", color: "var(--text-muted)", "font-size": "12.5px" }}>
+        Keep off for highest quality: uses iPhone&apos;s 48 kHz mic while playing wideband A2DP audio to AirPods.
       </p>
 
       <dl class="telemetry-dl">
@@ -207,12 +231,6 @@ export function SettingsDialog(props: SettingsDialogProps) {
         <dt>Captions Sink</dt>
         <dd>{props.status.sink_attached ? "Connected" : "Ready (v2 hook)"}</dd>
       </dl>
-
-      <div class="dialog-actions">
-        <button type="button" class="btn btn-primary" autofocus onClick={() => props.onClose()}>
-          Done
-        </button>
-      </div>
     </dialog>
   );
 }

@@ -30,10 +30,14 @@ pub fn run() {
 
             let handle = app.handle().clone();
             thread::spawn(move || loop {
-                thread::sleep(Duration::from_millis(250));
-                if let Ok(guard) = shared_arc.lock() {
-                    let _ = handle.emit("voicelock://status", guard.status.clone());
-                }
+                let enrolling = shared_arc
+                    .lock()
+                    .map(|guard| {
+                        let _ = handle.emit("voicelock://status", guard.status.clone());
+                        guard.status.enrollment.active
+                    })
+                    .unwrap_or(false);
+                thread::sleep(Duration::from_millis(if enrolling { 75 } else { 180 }));
             });
             Ok(())
         })

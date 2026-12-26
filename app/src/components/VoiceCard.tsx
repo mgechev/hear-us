@@ -16,8 +16,8 @@ function initialsOf(name: string): string {
 }
 
 function stateLabel(state: RoomVoice["state"]): string {
-  if (state === "speaking") return "Speaking";
-  if (state === "quiet") return "Quiet";
+  if (state === "speaking") return "Speaking now";
+  if (state === "quiet") return "Recently heard";
   return "Listening for…";
 }
 
@@ -25,48 +25,46 @@ export function VoiceCard(props: VoiceCardProps) {
   const isSpeaking = () => props.voice.state === "speaking";
 
   return (
-    <li class="voice-card-wrap">
+    <li class="ios-list-item">
       <button
         type="button"
-        class={`voice-card ${isSpeaking() ? "speaking" : ""}`}
+        class="voice-row-btn"
         aria-pressed={props.voice.selected ? "true" : "false"}
         onClick={() => props.onToggle(props.voice)}
       >
-        <div class="voice-card-top">
-          <div class="voice-avatar" aria-hidden="true">
+        <div class="voice-row-left">
+          <div
+            class={`ios-avatar ${isSpeaking() ? "speaking" : ""}`}
+            style={{ "border-color": isSpeaking() ? undefined : props.voice.avatar_color }}
+            aria-hidden="true"
+          >
             {initialsOf(props.voice.name)}
-            <span
-              class="voice-avatar-dot"
-              style={{
-                "background-color": isSpeaking() ? "var(--status-success)" : props.voice.avatar_color,
-              }}
-            />
           </div>
-          <div class="voice-name">
-            {props.voice.name}
-            <Show when={props.voice.is_self}>
-              {" "}
-              <span class="voice-state-badge">Me</span>
-            </Show>
+          <div class="voice-row-meta">
+            <div class="voice-row-name">
+              <span>{props.voice.name}</span>
+              <Show when={props.voice.is_self}>
+                <span class="ios-tag">Me</span>
+              </Show>
+            </div>
+            <div class={`voice-row-sub ${isSpeaking() ? "speaking" : ""}`}>
+              {props.voice.selected ? "Focused" : stateLabel(props.voice.state)}
+            </div>
           </div>
         </div>
 
-        <div
-          class={`voice-state-badge ${
-            props.voice.selected ? "selected" : isSpeaking() ? "speaking" : ""
-          }`}
+        <span
+          class={`ios-check-circle ${props.voice.selected ? "checked" : ""}`}
+          aria-hidden="true"
         >
-          <Show when={props.voice.selected}>
-            <CheckIcon />
-          </Show>
-          <span>{props.voice.selected ? "Focused" : stateLabel(props.voice.state)}</span>
-        </div>
+          <CheckIcon />
+        </span>
       </button>
 
       <Show when={props.voice.is_guest}>
         <button
           type="button"
-          class="guest-save-btn"
+          class="guest-inline-save"
           aria-label={`Save ${props.voice.name} to Voicebook`}
           onClick={(e) => {
             e.stopPropagation();

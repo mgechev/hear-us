@@ -5,7 +5,7 @@ use crate::storage::voicebook::StoredVoice;
 use crate::types::{MODEL_SAMPLE_RATE, RoomVoice, VoiceLiveState};
 
 const GUEST_COLORS: &[&str] = &["#38BDF8", "#A78BFA", "#34D399", "#FBBF24", "#FB7185", "#2DD4BF"];
-const SPEECH_RMS_THRESHOLD: f32 = 0.012;
+const SPEECH_RMS_THRESHOLD: f32 = 0.005;
 const FAMILIAR_MATCH_THRESHOLD: f32 = 0.42;
 const GUEST_MERGE_THRESHOLD: f32 = 0.54;
 const EMA_ALPHA: f32 = 0.42;
@@ -327,7 +327,7 @@ impl SpeakerTracker {
         let mut gains = [0.0_f32; 2];
         if self.selected_ids.is_empty() {
             for s in 0..2 {
-                if rms(stems_hop[s]) >= SPEECH_RMS_THRESHOLD * 0.5 && !(mute_self && stem_is_self[s]) {
+                if !(mute_self && stem_is_self[s]) {
                     gains[s] = 1.0;
                 }
             }

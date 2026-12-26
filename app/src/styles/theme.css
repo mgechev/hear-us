@@ -1,94 +1,66 @@
-/* HearUs Studio Theme — modeled directly on guitarist.tools Studio preset */
+/* HearUs Studio Theme (guitarist.tools Studio palette) + Native iOS HIG Chrome */
 :root {
   color-scheme: dark;
 
-  /* Studio Surface Ramp (matte charcoal-slate hardware console) */
+  /* Studio Surface Ramp */
   --surface-canvas: #22282c;
   --surface-rail: #1d2327;
+  --surface-rail-glass: rgba(29, 35, 39, 0.84);
   --surface-sunken: #1a2024;
   --surface-panel: #2a3136;
   --surface-elevated: #333b40;
   --surface-raised: #3c454a;
 
-  /* Hairline Borders & Top Specular Highlight */
-  --border-subtle: rgb(224 241 246 / 14%);
+  /* Hairlines & Specular Highlight */
+  --border-hairline: rgb(224 241 246 / 12%);
+  --border-subtle: rgb(224 241 246 / 16%);
   --border-strong: rgb(224 241 246 / 28%);
   --control-border: #8f9ca3;
-  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --surface-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.06);
 
-  /* Ink Hierarchy (WCAG AA+ on #22282c / #2a3136) */
+  /* Ink Hierarchy */
   --text-primary: #eef4f5;
   --text-secondary: #c3cfd3;
-  --text-muted: #acbabf;
+  --text-muted: #98a8ae;
 
-  /* Calibrated Studio Teal Accent & Hardware Keycap Primary Button */
+  /* Studio Teal Accent & Hardware Keycap Primary */
   --accent-primary: #64dfcc;
-  --accent-contrast: #09090b;
-  --accent-soft: color-mix(in oklab, var(--accent-primary) 15%, var(--surface-panel));
-  --accent-border: color-mix(in oklab, var(--accent-primary) 52%, var(--border-subtle));
+  --accent-contrast: #0c1618;
+  --accent-soft: color-mix(in oklab, var(--accent-primary) 14%, var(--surface-panel));
+  --accent-border: color-mix(in oklab, var(--accent-primary) 50%, var(--border-subtle));
 
   --btn-primary-bg: #dce9eb;
   --btn-primary-hover: #eef6f7;
   --btn-primary-text: #142024;
 
-  /* Calibrated Studio Telemetry Status Hues */
+  /* Status Hues */
   --status-success: #77e29c;
-  --status-success-soft: rgba(52, 211, 153, 0.12);
+  --status-success-soft: rgba(52, 211, 153, 0.14);
   --status-warning: #ffdc70;
-  --status-warning-soft: rgba(252, 211, 77, 0.13);
-  --status-danger: #ffadb0;
-  --status-danger-soft: rgba(248, 113, 113, 0.13);
+  --status-warning-soft: rgba(252, 211, 77, 0.14);
+  --status-danger: #ff9c9f;
+  --status-danger-soft: rgba(248, 113, 113, 0.14);
 
-  /* Typography */
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, 'Segoe UI', sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
+  /* Native Apple SF Pro + JetBrains Mono Telemetry */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Inter', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
 
-  /* Disciplined Corner Radius Scale */
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
   --radius-full: 9999px;
 
-  /* Spacing & Safe Areas */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
 
-  --target-size: 44px;
   --focus-ring: var(--accent-primary);
-  --backdrop-scrim: rgba(12, 16, 19, 0.74);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
-  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.52);
-
-  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --duration-fast: 110ms;
+  --backdrop-scrim: rgba(10, 14, 17, 0.68);
+  --shadow-lg: 0 12px 36px rgba(0, 0, 0, 0.5);
 
   accent-color: var(--accent-primary);
-  scrollbar-color: #7f8d94 transparent;
-}
-
-@media (forced-colors: active) {
-  :root {
-    --surface-canvas: Canvas;
-    --surface-rail: Canvas;
-    --surface-sunken: Canvas;
-    --surface-panel: Canvas;
-    --surface-elevated: Canvas;
-    --surface-raised: Canvas;
-    --border-subtle: CanvasText;
-    --border-strong: CanvasText;
-    --control-border: CanvasText;
-    --text-primary: CanvasText;
-    --text-secondary: CanvasText;
-    --text-muted: GrayText;
-    --accent-primary: Highlight;
-    --accent-contrast: HighlightText;
-    --btn-primary-bg: ButtonFace;
-    --btn-primary-text: ButtonText;
-    --focus-ring: Highlight;
-  }
 }
 
 *,
@@ -101,7 +73,6 @@ html {
   background-color: var(--surface-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   user-select: none;
   -webkit-user-select: none;
   touch-action: manipulation;
@@ -115,22 +86,16 @@ body {
   min-block-size: 100dvh;
   background-color: var(--surface-canvas);
   color: var(--text-primary);
-  font-size: 0.9375rem;
-  line-height: 1.45;
+  font-size: 16px;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
 }
 
 input:not([type='range'], [type='checkbox'], [type='radio']) {
   user-select: text;
   -webkit-user-select: text;
-  font-size: max(16px, 1em);
-}
-
-:where(h1, h2, h3) {
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.022em;
+  font-size: 17px;
 }
 
 :where(button, input, a):focus-visible {
@@ -142,15 +107,14 @@ button {
   font: inherit;
   color: inherit;
   cursor: pointer;
-  min-block-size: var(--target-size);
-  min-inline-size: var(--target-size);
   border: 0;
   background: transparent;
+  padding: 0;
   -webkit-tap-highlight-color: transparent;
 }
 
 button:disabled {
-  opacity: 0.42;
+  opacity: 0.38;
   cursor: not-allowed;
 }
 
@@ -159,63 +123,92 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
-/* Tactile Studio Range Slider (matching guitarist.tools) */
-input[type='range'] {
+/* Native iOS-style Tactile Slider with Teal Active Track Fill */
+input[type='range'].ios-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  min-block-size: 44px;
+  height: 36px;
   background: transparent;
-  cursor: pointer;
   margin: 0;
   touch-action: pan-y;
+  cursor: pointer;
 }
 
-input[type='range']::-webkit-slider-runnable-track {
-  block-size: 4px;
+input[type='range'].ios-slider::-webkit-slider-runnable-track {
+  height: 5px;
   border-radius: var(--radius-full);
-  background: var(--control-border);
+  background: linear-gradient(
+    to right,
+    var(--accent-primary) 0%,
+    var(--accent-primary) var(--slider-pct, 80%),
+    var(--surface-sunken) var(--slider-pct, 80%),
+    var(--surface-sunken) 100%
+  );
+  border: 0.5px solid var(--border-subtle);
 }
 
-input[type='range']::-webkit-slider-thumb {
+input[type='range'].ios-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  inline-size: 22px;
-  block-size: 22px;
-  margin-block-start: -9px;
-  border-radius: var(--radius-full);
-  background: var(--text-primary);
-  border: 2px solid var(--surface-panel);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-  transition: transform var(--duration-fast) var(--ease-standard),
-    background-color var(--duration-fast) var(--ease-standard);
+  width: 28px;
+  height: 28px;
+  margin-top: -12px;
+  border-radius: 50%;
+  background: #f4f8f9;
+  border: 0.5px solid rgba(0, 0, 0, 0.14);
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.42), 0 0.5px 1px rgba(0, 0, 0, 0.25);
+  transition: transform 90ms ease;
 }
 
-input[type='range']:active::-webkit-slider-thumb {
-  background: var(--accent-primary);
-  transform: scale(1.1);
+input[type='range'].ios-slider:active::-webkit-slider-thumb {
+  transform: scale(1.08);
 }
 
-/* Native <dialog> scroll containment (Modern Web Guidance + Studio chrome) */
+/* Native Modal Dialog: Bottom Sheet on iOS, Centered Sheet on Desktop */
 dialog:modal {
   overscroll-behavior: contain;
   background: var(--surface-panel);
   color: var(--text-primary);
-  border: 1px solid var(--border-strong);
+  border: 0.5px solid var(--border-strong);
   border-radius: var(--radius-lg);
   padding: 20px;
-  width: min(440px, calc(100vw - 24px));
-  max-height: calc(86dvh - var(--safe-top) - var(--safe-bottom));
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(88dvh - var(--safe-top) - var(--safe-bottom));
   overflow-y: auto;
   box-shadow: var(--surface-highlight), var(--shadow-lg);
 }
 
+html[data-platform='ios'] dialog:modal {
+  margin: auto 0 0 0;
+  width: 100%;
+  max-width: 100%;
+  border-radius: 22px 22px 0 0;
+  border-inline: 0;
+  border-block-end: 0;
+  padding: 10px 20px calc(22px + var(--safe-bottom));
+  max-height: 90dvh;
+}
+
 dialog::backdrop {
   background: var(--backdrop-scrim);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   overflow: hidden;
   overscroll-behavior: contain;
+}
+
+.sheet-grabber {
+  display: none;
+}
+
+html[data-platform='ios'] .sheet-grabber {
+  display: block;
+  width: 36px;
+  height: 5px;
+  border-radius: var(--radius-full);
+  background: var(--border-strong);
+  margin: 0 auto 14px;
 }
 
 .visually-hidden {
@@ -235,7 +228,6 @@ dialog::backdrop {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }

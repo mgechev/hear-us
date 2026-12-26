@@ -6,8 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ringbuf::traits::{Consumer, Producer};
-
 use crate::audio::dsp::{
     CROSSFADE_SAMPLES, apply_cola_crossfade, negate_slice, rms, signed_norm_corr,
 };
@@ -26,7 +24,9 @@ use crate::types::{
 };
 
 const ENROLL_MAX_SAMPLES: usize = (MODEL_SAMPLE_RATE as usize) * 30;
-const VAD_RMS_THRESHOLD: f32 = 0.014;
+const VAD_RMS_THRESHOLD: f32 = 0.005;
+const METER_SUBHOP_SAMPLES: usize = 800; // 50 ms @ 16 kHz = 20 Hz live meter & enrollment
+const OUTPUT_MAKEUP_GAIN: f32 = 1.65; // +4.3 dB comfortable listening level (limiter-protected)
 
 struct EnrollmentBuffer {
     active: bool,
@@ -71,7 +71,10 @@ impl EnrollmentBuffer {
             self.noise_floor_rms = 0.90 * self.noise_floor_rms + 0.10 * level.max(0.0005);
         }
         self.waveform.remove(0);
-        self.waveform.push((level * 6.5).clamp(0.04, 1.0));
+        // Log-scaled visual meter so conversational speech (-38..-12 dBFS) animates vividly.
+        let db = 20.0 * level.max(1e-4).log10();
+        let bar = ((db + 48.0) / 36.0).clamp(0.06, 1.0);
+        self.waveform.push(bar);
     }
 
     fn status(&self) -> EnrollmentStatus {
@@ -143,10 +146,28 @@ impl StreamProcessor {
         }
     }
 
-    pub fn process_hop(&mut self, hop_16k: &[f32]) -> Vec<f32> {
-        self.input_level = (rms(hop_16k) * 5.0).clamp(0.0, 1.0);
+    /// Fast 50 ms sub-hop update for smooth 20 Hz mic level & enrollment waveform animation.
+    pub fn ingest_meter_chunk(&mut self, chunk_16k: &[f32]) {
+        if chunk_16k.is_empty() {
+            return;
+        }
+        let level = rms(chunk_16k);
+        let db = 20.0 * level.max(1e-4).log10();
+        self.input_level = ((db + 48.0) / 36.0).clamp(0.0, 1.0);
         if self.enrollment.active {
-            self.enrollment.push_samples(hop_16k);
+            self.enrollment.push_samples(chunk_16k);
+        }
+    }
+
+    pub fn is_enrolling(&self) -> bool {
+        self.enrollment.active
+    }
+
+    pub fn process_hop(&mut self, hop_16k: &[f32]) -> Vec<f32> {
+        let level = rms(hop_16k);
+        let db = 20.0 * level.max(1e-4).log10();
+        self.input_level = ((db + 48.0) / 36.0).clamp(0.0, 1.0);
+        if self.enrollment.active {
             return vec![0.0; hop_16k.len()];
         }
         if !self.preview_queue.is_empty() {
@@ -238,6 +259,9 @@ impl StreamProcessor {
         } else {
             blend_ambient(&isolated, hop_16k, self.settings.isolation_strength)
         };
+        for s in out.iter_mut() {
+            *s *= OUTPUT_MAKEUP_GAIN;
+        }
         self.eq.set_mode(self.settings.treble_boost);
         self.eq.process_in_place(&mut out);
         self.limiter.process_in_place(&mut out);
@@ -328,7 +352,7 @@ impl StreamProcessor {
     }
 
     fn embed_window_if_active(&mut self, active_stem: &[f32]) -> Option<Vec<f32>> {
-        if active_stem.len() < 4_800 || rms(active_stem) < 0.012 {
+        if active_stem.len() < 4_800 || rms(active_stem) < 0.005 {
             return None;
         }
         self.backend.embed_speaker(active_stem).ok()
@@ -500,6 +524,7 @@ fn audio_worker_loop(
     let mut raw_buf = Vec::with_capacity(4_096);
     let mut resampled = Vec::with_capacity(4_096);
     let mut up_buf = Vec::with_capacity(16_384);
+    let mut meter_acc = Vec::with_capacity(METER_SUBHOP_SAMPLES * 2);
     let mut hop_acc = Vec::with_capacity(HOP_SAMPLES * 2);
     let mut last_route_check = Instant::now();
     let mut last_io_retry = Instant::now();
@@ -509,13 +534,16 @@ fn audio_worker_loop(
             sync_snapshot(&proc, &shared);
         }
 
-        if io_opt.is_none() && last_io_retry.elapsed() > Duration::from_millis(1_500) {
+        let need_start = io_opt.as_ref().map(|h| !h.is_active()).unwrap_or(true);
+        if need_start && last_io_retry.elapsed() > Duration::from_millis(1_000) {
             last_io_retry = Instant::now();
             if let Ok(handle) = start_audio_io() {
                 hw_rate = handle.sample_rate;
                 down = StreamingResampler::new(hw_rate, MODEL_SAMPLE_RATE);
                 up = StreamingResampler::new(MODEL_SAMPLE_RATE, hw_rate);
+                proc.route = handle.route.clone();
                 io_opt = Some(handle);
+                sync_snapshot(&proc, &shared);
             }
         }
 
@@ -526,29 +554,62 @@ fn audio_worker_loop(
         }
 
         if let Some(ref mut io) = io_opt {
-            raw_buf.clear();
-            while raw_buf.len() < 2_048 {
-                match io.in_cons.try_pop() {
-                    Some(s) => raw_buf.push(s),
-                    None => break,
-                }
-            }
+            io.read_samples(&mut raw_buf, 2_048);
             if !raw_buf.is_empty() {
                 down.process(&raw_buf, &mut resampled);
+                meter_acc.extend_from_slice(&resampled);
                 hop_acc.extend_from_slice(&resampled);
+
+                while meter_acc.len() >= METER_SUBHOP_SAMPLES {
+                    let sub: Vec<f32> = meter_acc.drain(..METER_SUBHOP_SAMPLES).collect();
+                    proc.ingest_meter_chunk(&sub);
+                    sync_snapshot(&proc, &shared);
+                }
             }
             if hop_acc.len() >= HOP_SAMPLES {
                 let hop: Vec<f32> = hop_acc.drain(..HOP_SAMPLES).collect();
+                if proc.is_enrolling() {
+                    continue;
+                }
                 let out_16k = proc.process_hop(&hop);
                 up.process(&out_16k, &mut up_buf);
-                for &s in &up_buf {
-                    let _ = io.out_prod.try_push(s);
-                }
+                io.write_samples(&up_buf);
                 drain_commands(&mut proc, &cmd_rx);
                 sync_snapshot(&proc, &shared);
                 continue;
             }
         }
         thread::sleep(Duration::from_millis(8));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn enrollment_subhop_meter_animates_and_counts_speech_at_low_ios_level() {
+        let dir = tempdir().unwrap();
+        let store = VoicebookStore::open(dir.path()).unwrap();
+        let mut proc = StreamProcessor::new(
+            Box::new(FallbackBackend::new()),
+            store,
+            Arc::new(NoopAudioSink),
+        );
+        proc.start_enrollment(None);
+
+        // Simulate 1.0 s of quiet conversational speech (rms ~ 0.015) in 50 ms sub-hops.
+        let chunk: Vec<f32> = (0..METER_SUBHOP_SAMPLES)
+            .map(|i| 0.02 * (2.0 * std::f32::consts::PI * 260.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        for _ in 0..20 {
+            proc.ingest_meter_chunk(&chunk);
+        }
+        let st = proc.snapshot_status();
+        assert!(st.enrollment.active);
+        assert!(st.enrollment.speech_sec >= 0.95, "speech_sec={}", st.enrollment.speech_sec);
+        assert!(st.enrollment.level > 0.3, "waveform bar too flat: {}", st.enrollment.level);
+        assert!(st.input_level > 0.3, "input_level too low: {}", st.input_level);
     }
 }
