@@ -19,7 +19,7 @@ export function App() {
       </a>
 
       <header class="top-header">
-        <h1 class="brand-title">VoiceLock</h1>
+        <h1 class="brand-title">HearUs</h1>
         <span style={{ color: "var(--text-muted)", "font-size": "0.9rem", "font-weight": "600" }}>
           {activeTab() === "listen" ? "Live Focus" : "Voicebook"}
         </span>

@@ -4,6 +4,6 @@
     <string>audio</string>
 </array>
 <key>NSMicrophoneUsageDescription</key>
-<string>VoiceLock listens to nearby conversations in real time so it can isolate the voices you choose directly on your iPhone.</string>
+<string>HearUs listens to nearby conversations in real time so it can isolate the voices you choose directly on your iPhone.</string>
 <key>NSBluetoothAlwaysUsageDescription</key>
-<string>VoiceLock routes isolated speech to your AirPods or Bluetooth headphones over high-quality A2DP audio.</string>
+<string>HearUs routes isolated speech to your AirPods or Bluetooth headphones over high-quality A2DP audio.</string>

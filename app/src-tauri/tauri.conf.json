@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "VoiceLock",
+  "productName": "HearUs",
   "version": "0.1.0",
   "identifier": "app.voicelock.hearus",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "VoiceLock",
+        "title": "HearUs",
         "width": 460,
         "height": 840,
         "minWidth": 360,

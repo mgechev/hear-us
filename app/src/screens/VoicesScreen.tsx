@@ -76,7 +76,7 @@ export function VoicesScreen() {
               No saved voices yet
             </p>
             <p style={{ margin: 0 }}>
-              Record 10–15 seconds of a family member or friend speaking so VoiceLock can lock onto their voice in noisy restaurants.
+              Record 10–15 seconds of a family member or friend speaking so HearUs can lock onto their voice in noisy restaurants.
             </p>
           </div>
         }

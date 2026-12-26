@@ -47,7 +47,7 @@ export function SaveGuestDialog(props: SaveGuestDialogProps) {
         Save {props.guest?.name ?? "Guest"} to Voicebook
       </h1>
       <p style={{ margin: "0 0 12px", color: "var(--text-secondary)" }}>
-        Give this voice a permanent name so VoiceLock recognizes them next time.
+        Give this voice a permanent name so HearUs recognizes them next time.
       </p>
       <form onSubmit={handleSubmit}>
         <div class="field-group">

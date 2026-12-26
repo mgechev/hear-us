@@ -38,7 +38,7 @@ class VoiceLockForegroundService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "VoiceLock Active Listening",
+                "HearUs Active Listening",
                 NotificationManager.IMPORTANCE_LOW,
             )
             val manager = getSystemService(NotificationManager::class.java)
@@ -54,7 +54,7 @@ class VoiceLockForegroundService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("VoiceLock is listening")
+            .setContentTitle("HearUs is listening")
             .setContentText("Isolating selected voices on-device")
             .setOngoing(true)
             .build()
