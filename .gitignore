@@ -17,10 +17,14 @@ ml/exports/
 *.ckpt
 *.onnx
 *.mlpackage/
+*.mlmodelc/
 *.wav
 *.flac
 *.mp3
 !ml/benchmarks/samples/*.wav
+ml/benchmarks/ios_compare/models/
+ml/benchmarks/ios_compare/compiled/
+ml/benchmarks/ios_compare/dataset/
 
 # Node / Rust / Tauri / iOS build artifacts
 node_modules/
