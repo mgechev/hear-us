@@ -9,8 +9,10 @@ const SPEECH_RMS_THRESHOLD: f32 = 0.005;
 const GUEST_CREATE_RMS_THRESHOLD: f32 = 0.015; // Require clear speech (not faint room/bleed noise) to create a Guest
 const BLEED_STEM_RATIO: f32 = 0.25;            // Ignore secondary stem < -12 dB below dominant stem for Guest creation
 const FAMILIAR_MATCH_THRESHOLD: f32 = 0.36;
-const SELF_MUTE_THRESHOLD: f32 = 0.26;         // Responsive self-voice cancellation even with close-mic proximity effect
-const SELF_BLEED_MUTE_THRESHOLD: f32 = 0.20;   // Also silence secondary bleed stem when user is talking
+const SELF_MUTE_THRESHOLD: f32 = 0.24;         // Fast, reliable self-voice detection on 640 ms close-mic windows
+const SELF_MIX_MUTE_THRESHOLD: f32 = 0.30;     // Raw-mix dominance check catches close-mic self speech even if PIT splits it
+const SELF_BLEED_MUTE_THRESHOLD: f32 = 0.18;   // Also silence secondary reverb/bleed stem when user is talking
+const OTHER_SPEAKER_OVERRIDE_SIM: f32 = 0.34;  // Strong match for another speaker overrides secondary bleed suppression
 const GUEST_MERGE_THRESHOLD: f32 = 0.34;       // Real reverberant rooms yield 0.34–0.50 on 1s CAM++ windows
 const GUEST_CONSOLIDATE_THRESHOLD: f32 = 0.40; // Auto-merge duplicate guests whose centroids converge
 const GUEST_CONFIRM_HITS: u32 = 2;             // Require 2 consistent speech hits before showing a new Guest card
@@ -91,6 +93,7 @@ pub struct SpeakerTracker {
     selected_ids: HashSet<String>,
     prev_pos_score: f32,
     absent_hops: u8,
+    self_tail_hops: u8,
 }
 
 impl SpeakerTracker {
@@ -103,6 +106,7 @@ impl SpeakerTracker {
             selected_ids: HashSet::new(),
             prev_pos_score: 0.0,
             absent_hops: ABSENT_DEBOUNCE_HOPS,
+            self_tail_hops: 0,
         }
     }
 
@@ -150,11 +154,13 @@ impl SpeakerTracker {
     }
 
     /// Update tracker for one `320 ms` hop given `[stem0_hop, stem1_hop]`, direct-window CAM++
-    /// embeddings, and overlap continuity cosines against the previously selected output.
+    /// embeddings, optional raw-mix embedding (for instant self-voice cancellation), and overlap
+    /// continuity cosines against the previously selected output.
     pub fn update_hop(
         &mut self,
         stems_hop: &[&[f32]; 2],
         stem_embs: &[Option<&[f32]>; 2],
+        mix_emb: Option<&[f32]>,
         continuity_cos: [f32; 2],
         familiar: &[StoredVoice],
         mute_self: bool,
@@ -165,6 +171,7 @@ impl SpeakerTracker {
         let mut active_labels = Vec::new();
         let mut stem_matched_ids: [Option<String>; 2] = [None, None];
         let mut stem_is_self = [false, false];
+        let mut stem_other_sim = [0.0_f32; 2];
 
         let stem_rms = [rms(stems_hop[0]), rms(stems_hop[1])];
         let dominant_rms = stem_rms[0].max(stem_rms[1]);
@@ -179,14 +186,17 @@ impl SpeakerTracker {
                 continue;
             };
             self_sims[s] = best_self_similarity(emb, familiar);
+            stem_other_sim[s] = self.best_non_self_similarity(emb, familiar);
+
             if let Some((fam_id, fam_name, is_self, sim)) = best_familiar_match(emb, familiar) {
                 active_ids_this_hop.insert(fam_id.clone());
                 active_labels.push(fam_name);
                 stem_matched_ids[s] = Some(fam_id.clone());
-                stem_is_self[s] = is_self || (mute_self && self_sims[s] >= SELF_MUTE_THRESHOLD && self_sims[s] >= sim - 0.05);
+                stem_is_self[s] =
+                    is_self || (mute_self && self_sims[s] >= SELF_MUTE_THRESHOLD && self_sims[s] >= sim - 0.04);
                 let st = self.familiar_presence.entry(fam_id).or_default();
                 update_presence(st, sim, energy, true, now_ms);
-            } else if mute_self && self_sims[s] >= SELF_MUTE_THRESHOLD {
+            } else if mute_self && self_sims[s] >= SELF_MUTE_THRESHOLD && self_sims[s] >= stem_other_sim[s] - 0.04 {
                 // Close-mic proximity effect can reduce self cosine below 0.36; still cancel self cleanly!
                 stem_is_self[s] = true;
                 if let Some(self_voice) = familiar.iter().find(|v| v.profile.is_self) {
@@ -211,20 +221,47 @@ impl SpeakerTracker {
             }
         }
 
-        // If user is talking right into the iPhone mic, PIT-Pro can leak a faint self-echo
-        // into the other stem — suppress that secondary bleed stem too!
+        // Raw-mix dominance self-check: catches close-mic user speech immediately even if
+        // PIT-Pro splits a loud close-mic voice strangely across both stems.
+        let mix_self_sim = mix_emb
+            .map(|m| best_self_similarity(m, familiar))
+            .unwrap_or(0.0);
+        if mute_self && mix_self_sim >= SELF_MIX_MUTE_THRESHOLD {
+            for s in 0..2 {
+                if stem_other_sim[s] < OTHER_SPEAKER_OVERRIDE_SIM {
+                    stem_is_self[s] = true;
+                }
+            }
+        }
+
+        // If user is talking right into the iPhone mic, PIT-Pro can leak room reverb / self-echo
+        // into the other stem — suppress that secondary bleed stem unless another real speaker owns it.
         if mute_self && (stem_is_self[0] ^ stem_is_self[1]) {
             let self_s = if stem_is_self[0] { 0 } else { 1 };
             let other_s = 1 - self_s;
-            let other_is_selected_familiar = stem_matched_ids[other_s]
+            let other_is_selected = stem_matched_ids[other_s]
                 .as_ref()
                 .map(|id| self.selected_ids.contains(id))
                 .unwrap_or(false);
-            if !other_is_selected_familiar
+            if !other_is_selected
+                && stem_other_sim[other_s] < OTHER_SPEAKER_OVERRIDE_SIM
                 && (self_sims[other_s] >= SELF_BLEED_MUTE_THRESHOLD
-                    || stem_rms[other_s] < stem_rms[self_s] * 0.35)
+                    || stem_rms[other_s] < stem_rms[self_s] * 0.50)
             {
                 stem_is_self[other_s] = true;
+            }
+        }
+
+        // Brief 1-hop reverb-tail guard right after the wearer finishes speaking so room echo
+        // of the wearer's last syllable doesn't bounce back into headphones.
+        if mute_self && (stem_is_self[0] || stem_is_self[1]) {
+            self.self_tail_hops = 1;
+        } else if mute_self && self.self_tail_hops > 0 {
+            self.self_tail_hops -= 1;
+            for s in 0..2 {
+                if stem_other_sim[s] < OTHER_SPEAKER_OVERRIDE_SIM && self_sims[s] >= SELF_BLEED_MUTE_THRESHOLD {
+                    stem_is_self[s] = true;
+                }
             }
         }
 
@@ -602,6 +639,20 @@ impl SpeakerTracker {
         (gains, best_pos)
     }
 
+    fn best_non_self_similarity(&self, emb: &[f32], familiar: &[StoredVoice]) -> f32 {
+        let fam_max = familiar
+            .iter()
+            .filter(|v| !v.profile.is_self)
+            .map(|v| cosine_similarity(emb, &v.embedding))
+            .fold(0.0_f32, f32::max);
+        let guest_max = self
+            .guests
+            .iter()
+            .map(|g| cosine_similarity(emb, &g.centroid))
+            .fold(0.0_f32, f32::max);
+        fam_max.max(guest_max)
+    }
+
     fn pos_neg_pair(
         &self,
         emb: Option<&[f32]>,
@@ -740,11 +791,11 @@ mod tests {
         // Single brief noise/bleed hit does NOT spawn a phantom guest.
         let bleed = vec![0.01_f32; 5_120];
         let noise_emb = make_emb(42);
-        tracker.update_hop(&[&loud, &bleed], &[Some(&guest_emb), Some(&noise_emb)], [0.0, 0.0], &familiar, false, 320);
+        tracker.update_hop(&[&loud, &bleed], &[Some(&guest_emb), Some(&noise_emb)], None, [0.0, 0.0], &familiar, false, 320);
         assert_eq!(tracker.build_room_voices(&familiar).len(), 2, "single unconfirmed hit should not create guest");
 
         // Second consistent speech hit promotes Guest 1 cleanly (and still ignores bleed stem).
-        tracker.update_hop(&[&loud, &bleed], &[Some(&guest_emb), Some(&noise_emb)], [0.0, 0.0], &familiar, false, 640);
+        tracker.update_hop(&[&loud, &bleed], &[Some(&guest_emb), Some(&noise_emb)], None, [0.0, 0.0], &familiar, false, 640);
         let voices = tracker.build_room_voices(&familiar);
         assert_eq!(voices.len(), 3);
         assert!(voices.iter().any(|v| v.name == "Guest 1" && v.is_guest));
@@ -754,6 +805,7 @@ mod tests {
         let dec = tracker.update_hop(
             &[&loud, &quiet],
             &[Some(&guest_emb), None],
+            None,
             [0.0, 0.0],
             &familiar,
             true,
@@ -768,6 +820,7 @@ mod tests {
         let dec_all = tracker.update_hop(
             &[&loud, &loud],
             &[Some(&mom_emb), Some(&self_emb)],
+            None,
             [0.0, 0.0],
             &familiar,
             true,

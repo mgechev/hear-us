@@ -6,6 +6,7 @@ struct EnrollSheet: View {
 
     let renewTarget: VoiceProfile?
     var defaultIsSelf: Bool = false
+    var isOnboarding: Bool = false
 
     @State private var name: String = ""
     @State private var isSelf: Bool = false
@@ -31,9 +32,13 @@ struct EnrollSheet: View {
             return "Noisy room — hold iPhone closer"
         }
         if enrollment.speechSec >= minSec {
-            return "Great sample — keep speaking or save"
+            return defaultIsSelf
+                ? "Voice captured — tap Save to cancel your voice"
+                : "Great sample — keep speaking or save"
         }
-        return "Listening… speak naturally"
+        return defaultIsSelf
+            ? "Say a few words so HearUs mutes you"
+            : "Listening… speak naturally"
     }
 
     var body: some View {
@@ -58,7 +63,7 @@ struct EnrollSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    Button(isOnboarding ? "Skip" : "Cancel") {
                         store.cancelEnrollment()
                         dismiss()
                     }

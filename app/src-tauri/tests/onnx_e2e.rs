@@ -123,3 +123,69 @@ fn real_onnx_end_to_end_streaming_isolation_and_sink() {
         status.room_voices.len()
     );
 }
+
+#[test]
+fn real_onnx_self_voice_cancellation_mutes_wearer_and_passes_other_speaker() {
+    let sep_path = PathBuf::from("resources/models/voicelock_pit_int8.onnx");
+    let cam_path = PathBuf::from("resources/models/voicelock_campp_int8.onnx");
+    let self_wav = PathBuf::from(
+        "../../ml/benchmarks/samples/pit_pro_v2_offline/samples/realistic_en/realistic_en_test_000_target.wav",
+    );
+    let other_wav = PathBuf::from(
+        "../../ml/benchmarks/samples/pit_pro_v2_offline/samples/realistic_en/realistic_en_test_001_target.wav",
+    );
+    if !self_wav.exists() || !other_wav.exists() {
+        return;
+    }
+
+    let mut backend = OnnxVoiceLockBackend::load(&sep_path, &cam_path).unwrap();
+    let self_audio = read_wav_f32(&self_wav);
+    let other_audio = read_wav_f32(&other_wav);
+    let self_emb = backend
+        .embed_speaker(&self_audio[..32_000.min(self_audio.len())])
+        .unwrap();
+
+    let dir = tempdir().unwrap();
+    let mut store = VoicebookStore::open(dir.path()).unwrap();
+    store
+        .create_voice("Me".into(), true, self_emb, &self_audio[..16_000], 6.0, 0.95)
+        .unwrap();
+
+    let sink: Arc<dyn IsolatedAudioSink> = Arc::new(BufferAudioSink::new());
+    let mut proc = StreamProcessor::new(Box::new(backend), store, sink);
+    proc.route.headphones_connected = true;
+    assert!(proc.settings.mute_self);
+
+    // 1. Stream wearer talking alone (skip first hop warm-up) -> should be completely silenced!
+    let mut self_out_rms = Vec::new();
+    for h in 0..6.min(self_audio.len() / HOP_SAMPLES) {
+        let hop = &self_audio[h * HOP_SAMPLES..(h + 1) * HOP_SAMPLES];
+        let out = proc.process_hop(hop);
+        if h >= 1 {
+            self_out_rms.push(rms(&out));
+        }
+    }
+    let avg_self_rms = self_out_rms.iter().sum::<f32>() / self_out_rms.len().max(1) as f32;
+    assert!(
+        avg_self_rms < 0.02,
+        "wearer voice leaked through self-cancellation: per-hop rms={self_out_rms:?}"
+    );
+
+    // 2. Stream other speaker talking -> should come through loud & clear!
+    let mut other_out_rms = Vec::new();
+    for h in 0..6.min(other_audio.len() / HOP_SAMPLES) {
+        let hop = &other_audio[h * HOP_SAMPLES..(h + 1) * HOP_SAMPLES];
+        let out = proc.process_hop(hop);
+        if h >= 2 {
+            other_out_rms.push(rms(&out));
+        }
+    }
+    let avg_other_rms = other_out_rms.iter().sum::<f32>() / other_out_rms.len().max(1) as f32;
+    assert!(
+        avg_other_rms > 0.12,
+        "other speaker was accidentally muted or too quiet: per-hop rms={other_out_rms:?}"
+    );
+    println!(
+        "Self-cancellation verified: self_avg_rms={avg_self_rms:.4} (muted), other_avg_rms={avg_other_rms:.4} (loud & clear)"
+    );
+}

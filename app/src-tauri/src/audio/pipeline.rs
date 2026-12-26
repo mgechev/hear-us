@@ -29,8 +29,8 @@ const ENROLL_MAX_SAMPLES: usize = (MODEL_SAMPLE_RATE as usize) * 30;
 const VAD_RMS_THRESHOLD: f32 = 0.005;
 const METER_SUBHOP_SAMPLES: usize = 800; // 50 ms @ 16 kHz = 20 Hz live meter & enrollment
 const LOOKAHEAD_SAMPLES: usize = CROSSFADE_SAMPLES; // 32 ms time-aligned COLA overlap-add
-const EMBED_CONTEXT_SAMPLES: usize = MODEL_SAMPLE_RATE as usize; // 1.0 s CAM++ context (~40% faster)
-const ALL_VOICES_EMBED_EVERY_N_HOPS: u64 = 3; // ~0.96 s speaker badge refresh in All Voices mode
+const EMBED_CONTEXT_SAMPLES: usize = HOP_SAMPLES * 2; // 640 ms CAM++ context: fast turn-switching + instant self-mute
+const ALL_VOICES_EMBED_EVERY_N_HOPS: u64 = 3; // ~0.96 s speaker badge refresh when no self voice is enrolled
 
 struct EnrollmentBuffer {
     active: bool,
@@ -250,9 +250,20 @@ impl StreamProcessor {
                 .saturating_sub(self.filled_samples.min(EMBED_CONTEXT_SAMPLES));
             let emb0 = self.embed_window_if_active(&stems[0][active_start..WINDOW_SAMPLES], s0_hop);
             let emb1 = self.embed_window_if_active(&stems[1][active_start..WINDOW_SAMPLES], s1_hop);
+            let mix_emb = if need_self_cancel && rms(hop_16k) >= 0.008 {
+                let mix_slice = &self.mix_window[active_start..WINDOW_SAMPLES];
+                if mix_slice.len() >= 4_800 {
+                    self.backend.embed_speaker(mix_slice).ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             self.tracker.update_hop(
                 &[s0_hop, s1_hop],
                 &[emb0.as_deref(), emb1.as_deref()],
+                mix_emb.as_deref(),
                 cont_cos,
                 self.voicebook.all_stored(),
                 self.settings.mute_self,
@@ -277,7 +288,16 @@ impl StreamProcessor {
             let src_idx = hop_start + i;
             isolated[i] = g0 * stems[0][src_idx] + g1 * stems[1][src_idx];
         }
-        apply_cola_crossfade(&self.prev_lookahead, &mut isolated);
+        if g0 == 0.0 && g1 == 0.0 {
+            // Fast 8 ms smooth fade-out on full mute / self-cancellation so zero onset tail leaks.
+            let fade_n = 128.min(self.prev_lookahead.len()).min(isolated.len());
+            for i in 0..fade_n {
+                let w = 0.5 + 0.5 * (std::f32::consts::PI * i as f32 / fade_n as f32).cos();
+                isolated[i] = self.prev_lookahead[i] * w;
+            }
+        } else {
+            apply_cola_crossfade(&self.prev_lookahead, &mut isolated);
+        }
         for i in 0..LOOKAHEAD_SAMPLES {
             let src_idx = hop_end + i;
             self.prev_lookahead[i] = g0 * stems[0][src_idx] + g1 * stems[1][src_idx];

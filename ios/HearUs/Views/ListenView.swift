@@ -6,8 +6,10 @@ struct ListenView: View {
 
     @State private var showSettings = false
     @State private var showEnrollSelf = false
+    @State private var isAutoOnboarding = false
     @State private var guestToSave: RoomVoice?
     @State private var hapticCount = 0
+    @AppStorage("hearus_prompted_self_voice_v1") private var promptedSelfVoice = false
 
     private var status: EngineStatus { store.status }
 
@@ -80,7 +82,14 @@ struct ListenView: View {
                 SettingsSheet()
             }
             .sheet(isPresented: $showEnrollSelf) {
-                EnrollSheet(renewTarget: nil, defaultIsSelf: true)
+                EnrollSheet(renewTarget: nil, defaultIsSelf: true, isOnboarding: isAutoOnboarding)
+            }
+            .onChange(of: status.modelLoaded) { _, loaded in
+                if loaded && !promptedSelfVoice && !hasSelfVoice {
+                    promptedSelfVoice = true
+                    isAutoOnboarding = true
+                    showEnrollSelf = true
+                }
             }
             .sheet(item: $guestToSave) { guest in
                 SaveGuestSheet(guest: guest)
@@ -222,6 +231,7 @@ struct ListenView: View {
     private var selfVoicePromptCard: some View {
         Button {
             hapticCount += 1
+            isAutoOnboarding = false
             showEnrollSelf = true
         } label: {
             HStack(spacing: 12) {
