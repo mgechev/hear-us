@@ -94,6 +94,70 @@ pub fn blend_ambient(isolated: &[f32], ambient: &[f32], isolation_strength: f32)
         .collect()
 }
 
+/// Hearing-assist Speech Automatic Gain Control (AGC / leveler).
+/// Holds conversational speech at a steady, clear listening level (~ -15 dBFS) without
+/// boosting background room noise during pauses.
+pub struct SpeechLeveler {
+    target_rms: f32,
+    gate_rms: f32,
+    min_gain: f32,
+    max_gain: f32,
+    env_rms: f32,
+    current_gain: f32,
+}
+
+impl SpeechLeveler {
+    pub fn new() -> Self {
+        Self {
+            target_rms: 0.19, // -14.4 dBFS: clear, consistently high listening volume
+            gate_rms: 0.005,  // -46 dBFS: below this, hold steady without pumping room hiss
+            min_gain: 0.50,   // -6.0 dB max attenuation for very loud close speech
+            max_gain: 6.0,    // +15.6 dB max boost for softer / farther speakers
+            env_rms: 0.05,
+            current_gain: 2.0,
+        }
+    }
+
+    pub fn process_in_place(&mut self, samples: &mut [f32]) {
+        // Responsive hearing-aid AGC time constants @ 16 kHz: fast enough to keep every word
+        // at a consistent volume without sluggish multi-second pumping.
+        let env_attack = 1.0 - (-1.0_f32 / (0.015 * MODEL_SAMPLE_RATE as f32)).exp();
+        let env_release = 1.0 - (-1.0_f32 / (0.140 * MODEL_SAMPLE_RATE as f32)).exp();
+        let gain_attack = 1.0 - (-1.0_f32 / (0.020 * MODEL_SAMPLE_RATE as f32)).exp();
+        let gain_release = 1.0 - (-1.0_f32 / (0.160 * MODEL_SAMPLE_RATE as f32)).exp();
+
+        for s in samples.iter_mut() {
+            let x = *s;
+            let sq = x * x;
+            let env_sq = self.env_rms * self.env_rms;
+            let env_coeff = if sq > env_sq { env_attack } else { env_release };
+            let next_env_sq = env_sq + env_coeff * (sq - env_sq);
+            self.env_rms = next_env_sq.max(1e-10).sqrt();
+
+            let desired_gain = if self.env_rms >= self.gate_rms {
+                (self.target_rms / self.env_rms).clamp(self.min_gain, self.max_gain)
+            } else {
+                // During pauses, gently relax toward neutral gain without pumping noise.
+                self.current_gain.min(1.6)
+            };
+
+            let gain_coeff = if desired_gain < self.current_gain {
+                gain_attack
+            } else {
+                gain_release
+            };
+            self.current_gain += gain_coeff * (desired_gain - self.current_gain);
+            *s = x * self.current_gain;
+        }
+    }
+}
+
+impl Default for SpeechLeveler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Smooth soft-knee peak limiter preventing sudden clinks/pops from hurting listener ears.
 pub struct SoftPeakLimiter {
     threshold: f32,
@@ -210,5 +274,27 @@ mod tests {
     fn ambient_blend_respects_strength() {
         let out = blend_ambient(&[1.0, 1.0], &[0.0, 0.0], 0.90);
         assert!((out[0] - 0.90).abs() < 1e-5);
+    }
+
+    #[test]
+    fn speech_leveler_evens_out_soft_and_loud_speech_without_boosting_silence() {
+        let mut agc = SpeechLeveler::new();
+        let make_tone = |amp: f32, len: usize| -> Vec<f32> {
+            (0..len)
+                .map(|i| amp * (2.0 * PI * 300.0 * i as f32 / MODEL_SAMPLE_RATE as f32).sin())
+                .collect()
+        };
+        let mut quiet_speech = make_tone(0.04, 16_000);
+        let mut loud_speech = make_tone(0.32, 16_000);
+        agc.process_in_place(&mut quiet_speech);
+        let rms_q = (quiet_speech[8_000..].iter().map(|x| x * x).sum::<f32>() / 8_000.0).sqrt();
+        agc.process_in_place(&mut loud_speech);
+        let rms_l = (loud_speech[8_000..].iter().map(|x| x * x).sum::<f32>() / 8_000.0).sqrt();
+        let ratio_db = 20.0 * (rms_l / rms_q.max(1e-6)).log10().abs();
+        assert!(
+            ratio_db < 3.5,
+            "18 dB input swing should compress to < 3.5 dB output swing, got {ratio_db:.2} dB (rms_q={rms_q:.3}, rms_l={rms_l:.3})"
+        );
+        assert!(rms_q > 0.10, "quiet speech not lifted enough: {rms_q:.3}");
     }
 }

@@ -103,6 +103,11 @@ input:not([type='range'], [type='checkbox'], [type='radio']) {
   outline-offset: 2px;
 }
 
+html[data-platform='ios'] :where(button, h1):focus,
+html[data-platform='ios'] :where(button, h1):focus-visible {
+  outline: none;
+}
+
 button {
   font: inherit;
   color: inherit;

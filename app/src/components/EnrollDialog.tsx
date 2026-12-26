@@ -65,7 +65,7 @@ export function EnrollDialog(props: EnrollDialogProps) {
           <button type="button" class="sheet-nav-btn" onClick={() => void props.onCancel()}>
             Cancel
           </button>
-          <h1 id="enroll-dialog-title" class="sheet-title">
+          <h1 id="enroll-dialog-title" class="sheet-title" tabindex="-1" autofocus>
             {props.renewTarget ? `Renew ${props.renewTarget.name}` : "New Voice"}
           </h1>
           <button type="submit" class="sheet-nav-btn primary" disabled={!canSave()}>

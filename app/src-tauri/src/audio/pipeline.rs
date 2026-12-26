@@ -7,10 +7,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::audio::dsp::{
-    CROSSFADE_SAMPLES, apply_cola_crossfade, negate_slice, rms, signed_norm_corr,
+    CROSSFADE_SAMPLES, align_stems_with_inertia, apply_cola_crossfade, rms, signed_norm_corr,
 };
 use crate::audio::io::{configure_platform_audio_session, detect_audio_route, start_audio_io};
-use crate::audio::post::{FeedbackGuard, SoftPeakLimiter, TrebleBoostFilter, blend_ambient};
+use crate::audio::post::{
+    FeedbackGuard, SoftPeakLimiter, SpeechLeveler, TrebleBoostFilter, blend_ambient,
+};
 use crate::audio::resampler::StreamingResampler;
 use crate::ml::engine::{
     FallbackBackend, InferenceBackend, OnnxVoiceLockBackend, resolve_model_paths,
@@ -26,7 +28,9 @@ use crate::types::{
 const ENROLL_MAX_SAMPLES: usize = (MODEL_SAMPLE_RATE as usize) * 30;
 const VAD_RMS_THRESHOLD: f32 = 0.005;
 const METER_SUBHOP_SAMPLES: usize = 800; // 50 ms @ 16 kHz = 20 Hz live meter & enrollment
-const OUTPUT_MAKEUP_GAIN: f32 = 1.65; // +4.3 dB comfortable listening level (limiter-protected)
+const LOOKAHEAD_SAMPLES: usize = CROSSFADE_SAMPLES; // 32 ms time-aligned COLA overlap-add
+const EMBED_CONTEXT_SAMPLES: usize = MODEL_SAMPLE_RATE as usize; // 1.0 s CAM++ context (~40% faster)
+const ALL_VOICES_EMBED_EVERY_N_HOPS: u64 = 3; // ~0.96 s speaker badge refresh in All Voices mode
 
 struct EnrollmentBuffer {
     active: bool,
@@ -106,8 +110,11 @@ pub struct StreamProcessor {
     sink: Arc<dyn IsolatedAudioSink>,
     mix_window: Vec<f32>,
     filled_samples: usize,
+    prev_stems_overlap: Option<[Vec<f32>; 2]>,
     prev_selected_tail: Vec<f32>,
-    prev_out_tail: Vec<f32>,
+    prev_lookahead: Vec<f32>,
+    hop_counter: u64,
+    leveler: SpeechLeveler,
     eq: TrebleBoostFilter,
     limiter: SoftPeakLimiter,
     feedback_guard: FeedbackGuard,
@@ -135,8 +142,11 @@ impl StreamProcessor {
             sink,
             mix_window: vec![0.0; WINDOW_SAMPLES],
             filled_samples: 0,
+            prev_stems_overlap: None,
             prev_selected_tail: Vec::new(),
-            prev_out_tail: vec![0.0; CROSSFADE_SAMPLES],
+            prev_lookahead: vec![0.0; LOOKAHEAD_SAMPLES],
+            hop_counter: 0,
+            leveler: SpeechLeveler::new(),
             eq: TrebleBoostFilter::new(Default::default()),
             limiter: SoftPeakLimiter::new(),
             feedback_guard: FeedbackGuard::new(),
@@ -179,11 +189,12 @@ impl StreamProcessor {
             return vec![0.0; hop_16k.len()];
         }
 
-        let hop_len = hop_16k.len().min(WINDOW_SAMPLES);
+        let hop_len = hop_16k.len().min(WINDOW_SAMPLES.saturating_sub(LOOKAHEAD_SAMPLES));
         self.mix_window.copy_within(hop_len..WINDOW_SAMPLES, 0);
         self.mix_window[WINDOW_SAMPLES - hop_len..].copy_from_slice(&hop_16k[..hop_len]);
         self.filled_samples = (self.filled_samples + hop_len).min(WINDOW_SAMPLES);
         self.processed_ms += ((hop_len as u64) * 1_000) / MODEL_SAMPLE_RATE as u64;
+        self.hop_counter += 1;
 
         let Ok((mut stems, rtf, latency_ms, mix_spec, n_frames)) =
             self.backend.separate_window(&self.mix_window)
@@ -199,8 +210,17 @@ impl StreamProcessor {
             self.route.headphones_connected,
         );
 
-        let active_start = WINDOW_SAMPLES - self.filled_samples;
+        // Lock stem permutation & polarity across hops BEFORE mixing or tracking so
+        // stem0/stem1 never flip phase or swap channels abruptly.
         let overlap_len = WINDOW_SAMPLES.saturating_sub(hop_len);
+        if let Some(ref prev_overlap) = self.prev_stems_overlap {
+            align_stems_with_inertia(prev_overlap, &mut stems, overlap_len, 0.06);
+        }
+        self.prev_stems_overlap = Some([
+            stems[0][hop_len..WINDOW_SAMPLES].to_vec(),
+            stems[1][hop_len..WINDOW_SAMPLES].to_vec(),
+        ]);
+
         let cont_cos = if self.prev_selected_tail.len() == overlap_len {
             [
                 signed_norm_corr(&self.prev_selected_tail, &stems[0][..overlap_len]),
@@ -210,41 +230,65 @@ impl StreamProcessor {
             [0.0, 0.0]
         };
 
-        let emb0 = self.embed_window_if_active(&stems[0][active_start..WINDOW_SAMPLES]);
-        let emb1 = self.embed_window_if_active(&stems[1][active_start..WINDOW_SAMPLES]);
-        let s0_hop = &stems[0][WINDOW_SAMPLES - hop_len..];
-        let s1_hop = &stems[1][WINDOW_SAMPLES - hop_len..];
-        let decision = self.tracker.update_hop(
-            &[s0_hop, s1_hop],
-            &[emb0.as_deref(), emb1.as_deref()],
-            cont_cos,
-            self.voicebook.all_stored(),
-            self.settings.mute_self,
-            self.processed_ms,
-        );
+        // True time-aligned lookahead hop slice:
+        //   hop_start..hop_end    = [t - hop - 32ms .. t - 32ms]  (exact output hop)
+        //   hop_end..WINDOW       = [t - 32ms .. t]               (saved for next hop's COLA)
+        let hop_end = WINDOW_SAMPLES - LOOKAHEAD_SAMPLES;
+        let hop_start = hop_end - hop_len;
+        let s0_hop = &stems[0][hop_start..hop_end];
+        let s1_hop = &stems[1][hop_start..hop_end];
 
-        for s in 0..2 {
-            if decision.stem_gains[s] > 0.0 && cont_cos[s] < 0.0 && cont_cos[s].abs() > 0.5 {
-                negate_slice(&mut stems[s]);
+        // Avoid running CPU CAM++ on every single hop in All Voices mode (cuts latency jitter 3x).
+        // On skipped hops in All Voices mode (mute_self=false), keep stem_gains=[1.0, 1.0] and
+        // preserve current speaker badges without flickering them off.
+        let need_embed_now = !self.tracker.is_all_voices_mode()
+            || self.settings.mute_self
+            || (self.hop_counter % ALL_VOICES_EMBED_EVERY_N_HOPS == 1);
+        let decision = if need_embed_now {
+            let active_start = WINDOW_SAMPLES
+                .saturating_sub(self.filled_samples.min(EMBED_CONTEXT_SAMPLES));
+            let emb0 = self.embed_window_if_active(&stems[0][active_start..WINDOW_SAMPLES], s0_hop);
+            let emb1 = self.embed_window_if_active(&stems[1][active_start..WINDOW_SAMPLES], s1_hop);
+            self.tracker.update_hop(
+                &[s0_hop, s1_hop],
+                &[emb0.as_deref(), emb1.as_deref()],
+                cont_cos,
+                self.voicebook.all_stored(),
+                self.settings.mute_self,
+                self.processed_ms,
+            )
+        } else {
+            crate::tracker::speakers::RoutingDecision {
+                stem_gains: [1.0, 1.0],
+                best_pos_score: 1.0,
+                active_labels: Vec::new(),
             }
-        }
+        };
 
+        // Exact time-aligned COLA crossfade: `prev_lookahead` holds the previous window's
+        // weighted prediction of [t - 32ms .. t], and `isolated[..LOOKAHEAD]` holds the
+        // current window's weighted prediction of the EXACT SAME [t - 32ms .. t].
+        // Raised-cosine crossfading handles both steady-state continuity and smooth gain changes.
+        let g0 = decision.stem_gains[0];
+        let g1 = decision.stem_gains[1];
         let mut isolated = vec![0.0_f32; hop_len];
         for i in 0..hop_len {
-            let src_idx = WINDOW_SAMPLES - hop_len + i;
-            isolated[i] =
-                decision.stem_gains[0] * stems[0][src_idx] + decision.stem_gains[1] * stems[1][src_idx];
+            let src_idx = hop_start + i;
+            isolated[i] = g0 * stems[0][src_idx] + g1 * stems[1][src_idx];
         }
-        if decision.stem_gains[0] > 0.0 || decision.stem_gains[1] > 0.0 {
+        apply_cola_crossfade(&self.prev_lookahead, &mut isolated);
+        for i in 0..LOOKAHEAD_SAMPLES {
+            let src_idx = hop_end + i;
+            self.prev_lookahead[i] = g0 * stems[0][src_idx] + g1 * stems[1][src_idx];
+        }
+
+        if g0 > 0.0 || g1 > 0.0 {
             self.prev_selected_tail = (hop_len..WINDOW_SAMPLES)
-                .map(|i| decision.stem_gains[0] * stems[0][i] + decision.stem_gains[1] * stems[1][i])
+                .map(|i| g0 * stems[0][i] + g1 * stems[1][i])
                 .collect();
         } else {
             self.prev_selected_tail.clear();
         }
-        apply_cola_crossfade(&self.prev_out_tail, &mut isolated);
-        let tail_start = hop_len.saturating_sub(CROSSFADE_SAMPLES);
-        self.prev_out_tail.copy_from_slice(&isolated[tail_start..hop_len]);
 
         let meta = ChunkMeta {
             selected_speaker_ids: self.tracker.selected_ids(),
@@ -254,14 +298,14 @@ impl StreamProcessor {
         };
         self.sink.on_isolated_chunk(&isolated, &meta);
 
+        // Time-align ambient floor to the exact same [hop_start..hop_end] window as `isolated`.
+        let aligned_ambient = &self.mix_window[hop_start..hop_end];
         let mut out = if self.route.feedback_detected {
             vec![0.0; hop_len]
         } else {
-            blend_ambient(&isolated, hop_16k, self.settings.isolation_strength)
+            blend_ambient(&isolated, aligned_ambient, self.settings.isolation_strength)
         };
-        for s in out.iter_mut() {
-            *s *= OUTPUT_MAKEUP_GAIN;
-        }
+        self.leveler.process_in_place(&mut out);
         self.eq.set_mode(self.settings.treble_boost);
         self.eq.process_in_place(&mut out);
         self.limiter.process_in_place(&mut out);
@@ -351,8 +395,8 @@ impl StreamProcessor {
         Ok(())
     }
 
-    fn embed_window_if_active(&mut self, active_stem: &[f32]) -> Option<Vec<f32>> {
-        if active_stem.len() < 4_800 || rms(active_stem) < 0.005 {
+    fn embed_window_if_active(&mut self, active_stem: &[f32], hop_stem: &[f32]) -> Option<Vec<f32>> {
+        if active_stem.len() < 4_800 || rms(hop_stem) < 0.004 || rms(active_stem) < 0.005 {
             return None;
         }
         self.backend.embed_speaker(active_stem).ok()
@@ -426,6 +470,11 @@ impl VoiceLockRuntime {
         };
 
         let proc = StreamProcessor::new(backend, store, Arc::new(NoopAudioSink));
+        eprintln!(
+            "[HearUs] Runtime started: model='{}' loaded={}",
+            proc.backend.model_name(),
+            proc.backend.is_loaded()
+        );
         let initial_status = proc.snapshot_status();
         let shared = Arc::new(Mutex::new(SharedSnapshot {
             status: initial_status,
@@ -567,11 +616,28 @@ fn audio_worker_loop(
                 }
             }
             if hop_acc.len() >= HOP_SAMPLES {
+                // Prevent backlog snowball after an OS stall by keeping only the latest hop.
+                if hop_acc.len() > HOP_SAMPLES * 2 {
+                    let drop_n = hop_acc.len() - HOP_SAMPLES;
+                    hop_acc.drain(..drop_n);
+                }
                 let hop: Vec<f32> = hop_acc.drain(..HOP_SAMPLES).collect();
                 if proc.is_enrolling() {
                     continue;
                 }
                 let out_16k = proc.process_hop(&hop);
+                if proc.processed_ms % 1_600 < 350 {
+                    eprintln!(
+                        "[HearUs] hop {}ms | in_rms={:.4} out_rms={:.4} lat={:.1}ms rtf={:.2} route='{}'->'{}'",
+                        proc.processed_ms,
+                        rms(&hop),
+                        rms(&out_16k),
+                        proc.latency_ms,
+                        proc.rtf,
+                        proc.route.input_name,
+                        proc.route.output_name
+                    );
+                }
                 up.process(&out_16k, &mut up_buf);
                 io.write_samples(&up_buf);
                 drain_commands(&mut proc, &cmd_rx);
@@ -611,5 +677,46 @@ mod tests {
         assert!(st.enrollment.speech_sec >= 0.95, "speech_sec={}", st.enrollment.speech_sec);
         assert!(st.enrollment.level > 0.3, "waveform bar too flat: {}", st.enrollment.level);
         assert!(st.input_level > 0.3, "input_level too low: {}", st.input_level);
+    }
+
+    #[test]
+    fn lookahead_cola_streaming_is_continuous_without_hop_boundary_clicks() {
+        let dir = tempdir().unwrap();
+        let store = VoicebookStore::open(dir.path()).unwrap();
+        let mut proc = StreamProcessor::new(
+            Box::new(FallbackBackend::new()),
+            store,
+            Arc::new(NoopAudioSink),
+        );
+        proc.route.headphones_connected = true;
+
+        // Feed 8 continuous hops (~2.56 s) of a smooth 320 Hz tone and verify zero clicks at hop edges.
+        let mut full_out = Vec::new();
+        for h in 0..8 {
+            let hop: Vec<f32> = (0..HOP_SAMPLES)
+                .map(|i| {
+                    let n = h * HOP_SAMPLES + i;
+                    0.12 * (2.0 * std::f32::consts::PI * 320.0 * n as f32 / 16_000.0).sin()
+                })
+                .collect();
+            full_out.extend(proc.process_hop(&hop));
+        }
+
+        // Check max sample-to-sample delta across hop boundaries (hops 2..7 after warm-up).
+        let mut max_boundary_diff = 0.0_f32;
+        let mut max_interior_diff = 0.0_f32;
+        for h in 2..7 {
+            let b = h * HOP_SAMPLES;
+            for idx in (b - 4)..(b + 4) {
+                max_boundary_diff = max_boundary_diff.max((full_out[idx] - full_out[idx - 1]).abs());
+            }
+            for idx in (b + 1000)..(b + 1200) {
+                max_interior_diff = max_interior_diff.max((full_out[idx] - full_out[idx - 1]).abs());
+            }
+        }
+        assert!(
+            max_boundary_diff <= max_interior_diff * 1.5 + 0.02,
+            "hop boundary discontinuity detected: boundary_diff={max_boundary_diff:.4} vs interior={max_interior_diff:.4}"
+        );
     }
 }

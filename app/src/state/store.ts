@@ -28,17 +28,38 @@ async function refreshAll(): Promise<void> {
 }
 
 let unlistenFn: (() => void) | null = null;
+let fallbackPollTimer: ReturnType<typeof setInterval> | null = null;
+let lastStatusEventMs = 0;
+
+function applyIncomingStatus(next: EngineStatus): void {
+  if (Date.now() < suppressSettingsSyncUntil) {
+    setStatus((prev) => ({ ...next, settings: prev.settings }));
+  } else {
+    setStatus(next);
+  }
+}
 
 export async function initStore(): Promise<void> {
   await refreshAll();
   if (!unlistenFn) {
-    unlistenFn = await api.subscribeStatus((next) => {
-      if (Date.now() < suppressSettingsSyncUntil) {
-        setStatus((prev) => ({ ...next, settings: prev.settings }));
-      } else {
-        setStatus(next);
+    try {
+      unlistenFn = await api.subscribeStatus((next) => {
+        lastStatusEventMs = Date.now();
+        applyIncomingStatus(next);
+      });
+    } catch (err) {
+      console.warn("HearUs event subscription failed, using polling fallback:", err);
+    }
+  }
+  if (!fallbackPollTimer && api.isTauriRuntime()) {
+    fallbackPollTimer = setInterval(async () => {
+      if (Date.now() - lastStatusEventMs < 400) return;
+      try {
+        applyIncomingStatus(await api.getStatus());
+      } catch {
+        // Ignore transient IPC errors during app backgrounding.
       }
-    });
+    }, 150);
   }
 }
 
@@ -46,6 +67,10 @@ export function cleanupStore(): void {
   if (settingsFlushTimer) {
     clearTimeout(settingsFlushTimer);
     settingsFlushTimer = null;
+  }
+  if (fallbackPollTimer) {
+    clearInterval(fallbackPollTimer);
+    fallbackPollTimer = null;
   }
   if (unlistenFn) {
     unlistenFn();

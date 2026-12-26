@@ -6,13 +6,15 @@ use crate::types::{MODEL_SAMPLE_RATE, RoomVoice, VoiceLiveState};
 
 const GUEST_COLORS: &[&str] = &["#38BDF8", "#A78BFA", "#34D399", "#FBBF24", "#FB7185", "#2DD4BF"];
 const SPEECH_RMS_THRESHOLD: f32 = 0.005;
-const FAMILIAR_MATCH_THRESHOLD: f32 = 0.42;
-const GUEST_MERGE_THRESHOLD: f32 = 0.54;
+const FAMILIAR_MATCH_THRESHOLD: f32 = 0.40;
+const GUEST_MERGE_THRESHOLD: f32 = 0.44;
 const EMA_ALPHA: f32 = 0.42;
 const TARGET_STREAM_THRESHOLD: f32 = 0.14;
+const SPLIT_SPEAKER_SECOND_STEM_POS: f32 = 0.25;
+const SPLIT_SPEAKER_MARGIN: f32 = 0.10;
 const CONTINUITY_PREV_POS_GATE: f32 = 0.25;
 const CONTINUITY_BONUS_WEIGHT: f32 = 0.08;
-const ABSENT_DEBOUNCE_HOPS: u8 = 3;
+const ABSENT_DEBOUNCE_HOPS: u8 = 5;
 const ONSET_CHUNKS: u8 = 2;
 const RELEASE_CHUNKS: u8 = 3;
 const MAX_GUEST_AUDIO_SAMPLES: usize = (MODEL_SAMPLE_RATE as usize) * 12;
@@ -337,6 +339,7 @@ impl SpeakerTracker {
         }
 
         let mut pos_scores = [-1.0_f32; 2];
+        let mut neg_scores = [0.0_f32; 2];
         let mut rank_scores = [f32::NEG_INFINITY; 2];
         let use_continuity = self.prev_pos_score > CONTINUITY_PREV_POS_GATE;
 
@@ -347,6 +350,7 @@ impl SpeakerTracker {
             let (s_pos, s_neg) =
                 self.pos_neg_pair(stem_embs[s], matched_ids[s].as_deref(), familiar, mute_self);
             pos_scores[s] = s_pos;
+            neg_scores[s] = s_neg;
             let cont_bonus = if use_continuity {
                 CONTINUITY_BONUS_WEIGHT * continuity_cos[s].abs()
             } else {
@@ -356,12 +360,20 @@ impl SpeakerTracker {
         }
 
         let best_s = if rank_scores[0] >= rank_scores[1] { 0 } else { 1 };
+        let other_s = 1 - best_s;
         let best_pos = pos_scores[best_s].max(0.0);
 
         if self.selected_ids.len() == 1 {
             if pos_scores[best_s] >= TARGET_STREAM_THRESHOLD {
                 self.absent_hops = 0;
                 gains[best_s] = 1.0;
+                // When a single selected speaker is split across both PIT stems, keep the
+                // second stem too so volume never pumps up/down between hops.
+                if pos_scores[other_s] >= SPLIT_SPEAKER_SECOND_STEM_POS
+                    && pos_scores[other_s] > neg_scores[other_s] + SPLIT_SPEAKER_MARGIN
+                {
+                    gains[other_s] = 1.0;
+                }
             } else if self.absent_hops < ABSENT_DEBOUNCE_HOPS && rank_scores[best_s].is_finite() {
                 self.absent_hops += 1;
                 gains[best_s] = 1.0;
@@ -523,10 +535,10 @@ mod tests {
         assert_eq!(voices.len(), 3);
         assert!(voices.iter().any(|v| v.name == "Guest 1" && v.is_guest));
 
-        // Select Mom only -> after 3-hop absent debounce, Guest 1 stem is muted (k=0 silence).
+        // Select Mom only -> after 5-hop absent debounce, Guest 1 stem is muted (k=0 silence).
         tracker.toggle_selection("mom");
         let mut dec = tracker.update_hop(&[&loud, &quiet], &[Some(&guest_emb), None], [0.0, 0.0], &familiar, false, 640);
-        for step in 1..=3 {
+        for step in 1..=5 {
             dec = tracker.update_hop(
                 &[&loud, &quiet],
                 &[Some(&guest_emb), None],

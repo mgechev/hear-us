@@ -11,9 +11,9 @@ use voicelock_lib::types::{HOP_SAMPLES, SPK_EMB_DIM};
 
 fn find_sample_wav() -> Option<PathBuf> {
     let candidates = [
+        "../../ml/benchmarks/samples/pit_pro_v2_offline/samples/realistic_en/realistic_en_test_000_before.wav",
+        "../../ml/benchmarks/samples/pit_pro_v2_offline/samples/whamr/whamr_test_000_before.wav",
         "../../ml/benchmarks/samples/pit_pro/samples/whamr_test_000_before.wav",
-        "../../ml/benchmarks/samples/pit_pro/samples/bg_cocktail_000_before.wav",
-        "../../ml/benchmarks/samples/composite_teacher/samples/whamr_test_000_before.wav",
     ];
     for c in candidates {
         let p = PathBuf::from(c);
@@ -81,16 +81,31 @@ fn real_onnx_end_to_end_streaming_isolation_and_sink() {
     proc.route.headphones_connected = true;
 
     let mut streamed_out = Vec::new();
-    let max_hops = 5.min(audio.len() / HOP_SAMPLES);
+    let mut hop_rms_vals = Vec::new();
+    let max_hops = 8.min(audio.len() / HOP_SAMPLES);
     for h in 0..max_hops {
         let hop = &audio[h * HOP_SAMPLES..(h + 1) * HOP_SAMPLES];
         let out = proc.process_hop(hop);
         assert_eq!(out.len(), HOP_SAMPLES);
         assert!(out.iter().all(|x| x.is_finite()), "non-finite sample in streaming output");
+        hop_rms_vals.push((rms(hop), rms(&out)));
         streamed_out.extend_from_slice(&out);
     }
 
-    assert!(rms(&streamed_out) > 1e-4, "all-voices streaming output unexpectedly silent");
+    assert!(rms(&streamed_out) > 0.05, "all-voices streaming output too quiet: {}", rms(&streamed_out));
+    // Verify no silent dropouts during active speech hops (after hop 0 lookahead warm-up).
+    let active_out_rms: Vec<f32> = hop_rms_vals
+        .iter()
+        .skip(1)
+        .filter(|(in_r, _)| *in_r > 0.015)
+        .map(|(_, out_r)| *out_r)
+        .collect();
+    if !active_out_rms.is_empty() {
+        let min_r = active_out_rms.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_r = active_out_rms.iter().copied().fold(0.0_f32, f32::max);
+        assert!(min_r > 0.04, "unexpected speech dropout: min_out_rms={min_r:.4}, hops={hop_rms_vals:?}");
+        println!("Streaming hop RMS (in -> out): {hop_rms_vals:?} (active min={min_r:.3}, max={max_r:.3})");
+    }
     assert!(proc.rtf > 0.0 && proc.latency_ms > 0.0, "RTF/latency telemetry not populated");
     assert_eq!(sink.snapshot().len(), max_hops, "IsolatedAudioSink did not receive every hop");
 

@@ -219,8 +219,10 @@ fn build_htk_mel_bank(
         .collect()
 }
 
-/// Align current `[stem0, stem1]` to previous overlap with signed correlation and permutation inertia.
-/// Prevents both sudden speaker swaps and 180-degree phase inversions across streaming hops.
+/// Align current `[stem0, stem1]` permutation to previous overlap with inertia.
+/// Note: VoiceLock-PIT-Pro predicts phase-coherent complex STFT masks, so we only resolve
+/// stem permutation (0 <-> 1) and preserve complex phase unless a genuine polarity flip
+/// (`corr < -0.75`) occurs — preventing destructive `stem0 - stem1` cancellation.
 pub fn align_stems_with_inertia(
     prev_overlap: &[Vec<f32>; 2],
     curr_stems: &mut [Vec<f32>; 2],
@@ -241,17 +243,17 @@ pub fn align_stems_with_inertia(
 
     if swapped {
         curr_stems.swap(0, 1);
-        if c01 < 0.0 {
+        if c01 < -0.75 {
             negate_slice(&mut curr_stems[0]);
         }
-        if c10 < 0.0 {
+        if c10 < -0.75 {
             negate_slice(&mut curr_stems[1]);
         }
     } else {
-        if c00 < 0.0 {
+        if c00 < -0.75 {
             negate_slice(&mut curr_stems[0]);
         }
-        if c11 < 0.0 {
+        if c11 < -0.75 {
             negate_slice(&mut curr_stems[1]);
         }
     }
