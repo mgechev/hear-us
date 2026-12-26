@@ -16,50 +16,111 @@ pub struct AudioIoHandle {
     _out_stream: Stream,
 }
 
+#[cfg(target_os = "ios")]
+extern "C" {
+    fn voicelock_ios_configure_audio_session(prefer_bluetooth_mic: bool);
+    fn voicelock_ios_get_route(
+        in_buf: *mut std::ffi::c_char,
+        in_len: usize,
+        out_buf: *mut std::ffi::c_char,
+        out_len: usize,
+        headphones: *mut bool,
+        bt_a2dp: *mut bool,
+        sample_rate: *mut u32,
+    );
+}
+
+/// Configure platform audio session (no-op on desktop; sets `.measurement` + A2DP on iOS).
+pub fn configure_platform_audio_session(prefer_bluetooth_mic: bool) {
+    #[cfg(target_os = "ios")]
+    unsafe {
+        voicelock_ios_configure_audio_session(prefer_bluetooth_mic);
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = prefer_bluetooth_mic;
+}
+
 /// Inspect active input/output hardware routes and detect headphones / Bluetooth A2DP.
 pub fn detect_audio_route() -> AudioRouteInfo {
-    let host = cpal::default_host();
-    let in_name = host
-        .default_input_device()
-        .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()))
-        .unwrap_or_else(|| "Built-in Mic".to_string());
-    let out_name = host
-        .default_output_device()
-        .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()))
-        .unwrap_or_else(|| "System Speaker".to_string());
-    let sample_rate_hz = host
-        .default_input_device()
-        .and_then(|d| d.default_input_config().ok())
-        .map(|c| c.sample_rate())
-        .unwrap_or(48_000);
+    #[cfg(target_os = "ios")]
+    {
+        let mut in_buf = [0_i8; 128];
+        let mut out_buf = [0_i8; 128];
+        let mut headphones = false;
+        let mut bt_a2dp = false;
+        let mut sample_rate = 48_000_u32;
+        unsafe {
+            voicelock_ios_get_route(
+                in_buf.as_mut_ptr(),
+                in_buf.len(),
+                out_buf.as_mut_ptr(),
+                out_buf.len(),
+                &mut headphones,
+                &mut bt_a2dp,
+                &mut sample_rate,
+            );
+        }
+        let cstr = |buf: &[i8]| -> String {
+            unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        return AudioRouteInfo {
+            input_name: cstr(&in_buf),
+            output_name: cstr(&out_buf),
+            headphones_connected: headphones,
+            bluetooth_a2dp: bt_a2dp,
+            feedback_detected: false,
+            sample_rate_hz: sample_rate,
+        };
+    }
 
-    let lower = out_name.to_lowercase();
-    let bluetooth_a2dp = lower.contains("airpods")
-        || lower.contains("bluetooth")
-        || lower.contains("buds")
-        || lower.contains("bose")
-        || lower.contains("sony")
-        || lower.contains("beats");
-    let headphones_connected = bluetooth_a2dp
-        || lower.contains("headphone")
-        || lower.contains("earphone")
-        || lower.contains("headset")
-        || lower.contains("external")
-        || lower.contains("usb");
+    #[cfg(not(target_os = "ios"))]
+    {
+        let host = cpal::default_host();
+        let in_name = host
+            .default_input_device()
+            .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()))
+            .unwrap_or_else(|| "Built-in Mic".to_string());
+        let out_name = host
+            .default_output_device()
+            .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()))
+            .unwrap_or_else(|| "System Speaker".to_string());
+        let sample_rate_hz = host
+            .default_input_device()
+            .and_then(|d| d.default_input_config().ok())
+            .map(|c| c.sample_rate())
+            .unwrap_or(48_000);
 
-    AudioRouteInfo {
-        input_name: in_name,
-        output_name: out_name,
-        headphones_connected,
-        bluetooth_a2dp,
-        feedback_detected: false,
-        sample_rate_hz,
+        let lower = out_name.to_lowercase();
+        let bluetooth_a2dp = lower.contains("airpods")
+            || lower.contains("bluetooth")
+            || lower.contains("buds")
+            || lower.contains("bose")
+            || lower.contains("sony")
+            || lower.contains("beats");
+        let headphones_connected = bluetooth_a2dp
+            || lower.contains("headphone")
+            || lower.contains("earphone")
+            || lower.contains("headset")
+            || lower.contains("external")
+            || lower.contains("usb");
+
+        AudioRouteInfo {
+            input_name: in_name,
+            output_name: out_name,
+            headphones_connected,
+            bluetooth_a2dp,
+            feedback_detected: false,
+            sample_rate_hz,
+        }
     }
 }
 
 /// Start lock-free `cpal` capture + playback streams backed by SPSC ring buffers.
 /// Real-time audio callbacks perform zero heap allocations and acquire zero locks.
 pub fn start_audio_io() -> Result<AudioIoHandle, String> {
+    configure_platform_audio_session(false);
     let host = cpal::default_host();
     let in_dev = host.default_input_device().ok_or("No default audio input device")?;
     let out_dev = host.default_output_device().ok_or("No default audio output device")?;

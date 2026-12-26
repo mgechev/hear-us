@@ -372,7 +372,7 @@ impl Drop for VoiceLockRuntime {
 
 fn audio_worker_loop(processor: Arc<Mutex<StreamProcessor>>, running: Arc<AtomicBool>) {
     let mut io_opt = start_audio_io().ok();
-    let hw_rate = io_opt.as_ref().map(|h| h.sample_rate).unwrap_or(48_000);
+    let mut hw_rate = io_opt.as_ref().map(|h| h.sample_rate).unwrap_or(48_000);
     let mut down = StreamingResampler::new(hw_rate, MODEL_SAMPLE_RATE);
     let mut up = StreamingResampler::new(MODEL_SAMPLE_RATE, hw_rate);
     let mut raw_buf = Vec::with_capacity(4_096);
@@ -380,8 +380,18 @@ fn audio_worker_loop(processor: Arc<Mutex<StreamProcessor>>, running: Arc<Atomic
     let mut up_buf = Vec::with_capacity(16_384);
     let mut hop_acc = Vec::with_capacity(HOP_SAMPLES * 2);
     let mut last_route_check = Instant::now();
+    let mut last_io_retry = Instant::now();
 
     while running.load(Ordering::Relaxed) {
+        if io_opt.is_none() && last_io_retry.elapsed() > Duration::from_millis(1_500) {
+            last_io_retry = Instant::now();
+            if let Ok(handle) = start_audio_io() {
+                hw_rate = handle.sample_rate;
+                down = StreamingResampler::new(hw_rate, MODEL_SAMPLE_RATE);
+                up = StreamingResampler::new(MODEL_SAMPLE_RATE, hw_rate);
+                io_opt = Some(handle);
+            }
+        }
         if last_route_check.elapsed() > Duration::from_secs(2) {
             if let Ok(mut p) = processor.lock() {
                 p.route = detect_audio_route();

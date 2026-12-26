@@ -41,7 +41,8 @@
       "minimumSystemVersion": "14.0"
     },
     "iOS": {
-      "minimumSystemVersion": "16.0"
+      "minimumSystemVersion": "16.0",
+      "developmentTeam": "MHP2Y4R2F9"
     }
   }
 }

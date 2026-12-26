@@ -46,6 +46,9 @@ pub fn update_settings(
     settings: EngineSettings,
 ) -> Result<EngineStatus, String> {
     let mut p = runtime.processor.lock().map_err(|e| e.to_string())?;
+    if p.settings.prefer_bluetooth_mic != settings.prefer_bluetooth_mic {
+        crate::audio::io::configure_platform_audio_session(settings.prefer_bluetooth_mic);
+    }
     p.settings = settings;
     Ok(p.snapshot_status())
 }
