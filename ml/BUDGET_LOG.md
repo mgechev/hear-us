@@ -1,15 +1,15 @@
 # VoiceLock GPU Training Budget Log
 
 > **Hard Budget Cap (Default):** \$50.00 USD total.
-> **Final Total Cloud Spend:** **\$43.52 / \$50.00** (**\$6.48 under budget** — ZERO active paid resources).
+> **Final Total Cloud Spend:** **\$47.33 / \$50.00** (**\$2.67 under budget** — ZERO active paid resources).
 
 ## Cumulative Spend Summary
 
 | Metric | Value |
 | :--- | :---: |
-| **Final Total GPU + Storage Spend** | **\$43.52** |
-| **Remaining Unused Budget** | **\$6.48** |
-| **Active Paid Cloud Resources** | **NONE** (`oubff5tu06hyif` deleted `2026-12-25T20:15Z`, verified `runpodctl pod list` = `[]`) |
+| **Final Total GPU + Storage Spend** | **\$47.33** |
+| **Remaining Unused Budget** | **\$2.67** |
+| **Active Paid Cloud Resources** | **NONE** (`oubff5tu06hyif` deleted `2026-12-25T20:15Z`, `1z9v3ja9e5fuhf` deleted `2026-12-26T00:38Z`, verified `runpodctl pod list` = `[]`) |
 
 ## Session Ledger
 
@@ -23,5 +23,6 @@
 | 2026-12-24 19:43–20:14Z | SOTA Teacher | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 0.58 hr | \$0.52 | \$22.40 | Apache-2.0 MossFormer2+FRCRN+CAM++ Teacher: +13.41 dB Libri2Mix-noisy, +9.42 dB WHAMR!, +4.65 dB Pos/Neg |
 | 2026-12-24 20:14–05:00Z | Student KD Exp | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 8.77 hr | \$7.80 | \$30.20 | Single-pass Student KD ablation + BSRNN/TIGER-small benchmarks -> discovered PIT + CAM++ breakthrough |
 | 2026-12-25 05:00–11:18Z | PIT-Student 6B | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 6.30 hr | \$5.61 | \$35.81 | 6-block/32-band VoiceLock-PIT-Student (150 ep): +9.56 dB Libri2Mix-noisy, +8.46 dB WHAMR!, +8.01 dB BG |
-| 2026-12-25 11:18–20:15Z | **PIT-Pro 8B (Final)** | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 8.66 hr | \$7.71 | **\$43.52** | **8-block/41-band VoiceLock-PIT-Pro (`+10.22 dB` Libri2Mix, `+9.31 dB` WHAMR!, `+4.80 dB` Pos/Neg, `+8.25 dB` BG, `69.96%` REAL-TSE TER) + pod deleted** |
-| 2026-12-25 | Local Export | Local Apple M1 Pro | \$0.00 | — | \$0.00 | **\$43.52** | Exported `voicelock_pit_int8.onnx` (`8.28 MB`), `voicelock_campp_int8.onnx` (`8.38 MB`), `VoiceLockSeparator.mlpackage` (`14.51 MB`, `RTF 0.244`, `cos 1.0000`) |
+| 2026-12-25 11:18–20:15Z | PIT-Pro 8B v1 | Pod `oubff5tu06hyif` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 8.66 hr | \$7.71 | \$43.52 | 8-block/41-band VoiceLock-PIT-Pro v1 (`+10.22 dB` Libri2Mix, `+9.31 dB` WHAMR!) + pod deleted |
+| 2026-12-25 20:21–00:38Z | **PIT-Pro v2 (Perceptual)** | Pod `1z9v3ja9e5fuhf` RTX 4090 24GB (`EUR-IS-2`) | \$0.89 | 4.28 hr | \$3.81 | **\$47.33** | **Perceptual PIT v2 (60 ep: power-law STFT + WavLM perceptual + LogRMS + streaming startup aug): `+10.78 dB` Libri2Mix, `+10.22 dB` WHAMR! (beats Teacher!), `+8.28 dB` streaming Libri2Mix, `rms_ratio 0.99`, `Timing F1 0.89–0.92` + pod deleted** |
+| 2026-12-26 | Local v2 Export | Local Apple M1 Pro | \$0.00 | — | \$0.00 | **\$47.33** | Exported v2 `voicelock_pit_int8.onnx`, `voicelock_campp_int8.onnx`, `VoiceLockSeparator.mlpackage` + re-bundled `VoiceLock.app` |

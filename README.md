@@ -49,7 +49,7 @@ hear-us/
 ├── spec.md                         # Full ML & application specification
 ├── ml/                             # Phase 1: Data, training, benchmarks, export
 │   ├── BENCHMARKS.md               # Zero-leakage evaluation tables (EN + BG + REAL-TSE)
-│   ├── BUDGET_LOG.md               # Cloud GPU spend ledger ($43.52 / $50.00)
+│   ├── BUDGET_LOG.md               # Cloud GPU spend ledger ($47.33 / $50.00)
 │   ├── voicelock_ml/               # Models, losses, datasets, streaming tracker
 │   ├── scripts/                    # Dataset builders, training, evaluation, ONNX/CoreML export
 │   ├── benchmarks/                 # Saved JSON metrics & listening samples
@@ -72,12 +72,12 @@ Full zero-leakage benchmark tables and budget accounting are in [ml/BENCHMARKS.m
 
 | Artifact | Format | Size | Parity vs PyTorch FP32 | Speed (Apple M1 Pro) |
 | :--- | :--- | ---: | ---: | ---: |
-| `voicelock_pit_int8.onnx` | ONNX INT8 | 8.28 MB | `cos = 0.99953` | Desktop / Android CPU |
-| `voicelock_campp_int8.onnx` | ONNX INT8 | 8.38 MB | VoxCeleb2 512-d | `< 6 ms` per 3s stem |
-| `VoiceLockSeparator.mlpackage` | CoreML FP16 | 14.51 MB | `cos = 1.00000` | **`78.0 ms / 320 ms` (`RTF 0.244`)** |
+| `voicelock_pit_int8.onnx` | ONNX INT8 | 8.28 MB | `cos = 0.99594` | Desktop / Android CPU |
+| `voicelock_campp_int8.onnx` | ONNX INT8 | 8.38 MB | VoxCeleb2 512-d | `< 12 ms` per stem |
+| `VoiceLockSeparator.mlpackage` | CoreML FP16 | 14.51 MB | `cos = 0.999999` | **`91.0 ms / 320 ms` (`RTF 0.284`)** |
 | **Total On-Device Bundle** | **ONNX / CoreML** | **16.66 / 22.89 MB** | **Passes `> 0.995`** | **Passes `< 35 MB`, `RTF < 0.35`** |
 
-> Note: An active parallel ML refinement pass is upgrading perceptual consonant clarity (power-law STFT + WavLM perceptual loss + RMS preservation) under the identical ONNX/CoreML tensor contract (`mix_spec [1,2,257,201] -> stem0_spec, stem1_spec`). Drop updated exports into `app/src-tauri/resources/models/` with zero app code changes.
+**Shipping Model (`VoiceLock-PIT-Pro v2` Perceptual):** Libri2Mix-noisy **`+10.78 dB`** offline / **`+8.28 dB`** live streaming, WHAMR! **`+10.22 dB`** (beats 200 MB offline Teacher by `+0.80 dB`), Realistic EN **`+8.85 dB`** abs SI-SDR (`PESQ 1.72`, `ESTOI 0.669`, `Timing F1 0.924`, `rms_ratio 0.999`), Realistic BG **`+6.76 dB`** abs SI-SDR (`PESQ 1.53`, `ESTOI 0.615`, streaming `ESTOI 0.613`). Total cloud spend: **`$47.33 / $50.00`**.
 
 ---
 
