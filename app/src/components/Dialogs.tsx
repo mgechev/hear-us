@@ -193,32 +193,19 @@ export function SettingsDialog(props: SettingsDialogProps) {
         Off by default so iPhone captures 48 kHz audio from the built-in mic while AirPods play wideband A2DP audio.
       </p>
 
-      <dl
-        style={{
-          margin: 0,
-          display: "grid",
-          "grid-template-columns": "auto 1fr",
-          gap: "8px 14px",
-          background: "var(--bg-canvas)",
-          padding: "14px",
-          "border-radius": "12px",
-          border: "1px solid var(--border-subtle)",
-        }}
-      >
-        <dt style={{ color: "var(--text-muted)" }}>Model</dt>
-        <dd style={{ margin: 0, "font-weight": "600" }}>{props.status.model_name}</dd>
-        <dt style={{ color: "var(--text-muted)" }}>Speed</dt>
-        <dd style={{ margin: 0, "font-weight": "600" }}>
-          {props.status.latency_ms.toFixed(1)} ms / hop (RTF {props.status.rtf.toFixed(2)})
+      <dl class="telemetry-dl">
+        <dt>Engine</dt>
+        <dd>{props.status.model_name}</dd>
+        <dt>Latency</dt>
+        <dd class="mono-tabular">
+          {props.status.latency_ms.toFixed(1)} ms · RTF {props.status.rtf.toFixed(2)}
         </dd>
-        <dt style={{ color: "var(--text-muted)" }}>Audio Rate</dt>
-        <dd style={{ margin: 0, "font-weight": "600" }}>
-          {(props.status.route.sample_rate_hz / 1000).toFixed(1)} kHz HW → 16 kHz ML
+        <dt>Sample Rate</dt>
+        <dd class="mono-tabular">
+          {(props.status.route.sample_rate_hz / 1000).toFixed(1)} kHz → 16 kHz
         </dd>
-        <dt style={{ color: "var(--text-muted)" }}>Captions Sink</dt>
-        <dd style={{ margin: 0, "font-weight": "600" }}>
-          {props.status.sink_attached ? "Connected" : "Ready (v2 IsolatedAudioSink hook)"}
-        </dd>
+        <dt>Captions Sink</dt>
+        <dd>{props.status.sink_attached ? "Connected" : "Ready (v2 hook)"}</dd>
       </dl>
 
       <div class="dialog-actions">

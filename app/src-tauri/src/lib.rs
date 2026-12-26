@@ -21,19 +21,18 @@ pub fn run() {
             let data_dir = app
                 .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("voicelock"))
+                .unwrap_or_else(|_| std::env::temp_dir().join("hearus"))
                 .join("voicebook");
             let res_dir = app.path().resource_dir().ok();
             let runtime = VoiceLockRuntime::start(&data_dir, res_dir.as_deref());
-            let proc_arc = Arc::clone(&runtime.processor);
+            let shared_arc = Arc::clone(&runtime.shared);
             app.manage(runtime);
 
             let handle = app.handle().clone();
             thread::spawn(move || loop {
-                thread::sleep(Duration::from_millis(100));
-                if let Ok(guard) = proc_arc.lock() {
-                    let status = guard.snapshot_status();
-                    let _ = handle.emit("voicelock://status", status);
+                thread::sleep(Duration::from_millis(250));
+                if let Ok(guard) = shared_arc.lock() {
+                    let _ = handle.emit("voicelock://status", guard.status.clone());
                 }
             });
             Ok(())
@@ -56,5 +55,5 @@ pub fn run() {
             commands::play_voice_preview,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running VoiceLock Tauri application");
+        .expect("error while running HearUs Tauri application");
 }

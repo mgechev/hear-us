@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,7 +11,7 @@ use ringbuf::traits::{Consumer, Producer};
 use crate::audio::dsp::{
     CROSSFADE_SAMPLES, apply_cola_crossfade, negate_slice, rms, signed_norm_corr,
 };
-use crate::audio::io::{detect_audio_route, start_audio_io};
+use crate::audio::io::{configure_platform_audio_session, detect_audio_route, start_audio_io};
 use crate::audio::post::{FeedbackGuard, SoftPeakLimiter, TrebleBoostFilter, blend_ambient};
 use crate::audio::resampler::StreamingResampler;
 use crate::ml::engine::{
@@ -88,7 +89,7 @@ impl EnrollmentBuffer {
     }
 }
 
-/// Core stateful streaming processor shared between live `cpal` worker and offline tests.
+/// Core stateful streaming processor owned exclusively by the worker thread (or tests).
 pub struct StreamProcessor {
     backend: Box<dyn InferenceBackend>,
     pub voicebook: VoicebookStore,
@@ -142,7 +143,6 @@ impl StreamProcessor {
         }
     }
 
-    /// Process one `320 ms` (`5,120` sample) 16 kHz hop through separator, CAM++, tracker, EQ & limiter.
     pub fn process_hop(&mut self, hop_16k: &[f32]) -> Vec<f32> {
         self.input_level = (rms(hop_16k) * 5.0).clamp(0.0, 1.0);
         if self.enrollment.active {
@@ -171,10 +171,13 @@ impl StreamProcessor {
         };
         self.rtf = rtf;
         self.latency_ms = latency_ms;
-        self.route.feedback_detected =
-            self.feedback_guard.detect(&mix_spec, STFT_BINS, n_frames, self.route.headphones_connected);
+        self.route.feedback_detected = self.feedback_guard.detect(
+            &mix_spec,
+            STFT_BINS,
+            n_frames,
+            self.route.headphones_connected,
+        );
 
-        // Score each current 1.6s window's active tail DIRECTLY with CAM++ (no rolling-buffer swap trapping).
         let active_start = WINDOW_SAMPLES - self.filled_samples;
         let overlap_len = WINDOW_SAMPLES.saturating_sub(hop_len);
         let cont_cos = if self.prev_selected_tail.len() == overlap_len {
@@ -199,7 +202,6 @@ impl StreamProcessor {
             self.processed_ms,
         );
 
-        // Sign-lock any selected stem against the previous overlap to prevent 180° COLA cancellation.
         for s in 0..2 {
             if decision.stem_gains[s] > 0.0 && cont_cos[s] < 0.0 && cont_cos[s].abs() > 0.5 {
                 negate_slice(&mut stems[s]);
@@ -333,34 +335,98 @@ impl StreamProcessor {
     }
 }
 
-/// Thread-safe handle owned by Tauri state, running the real-time worker thread.
+/// Non-blocking commands sent from UI IPC to the audio/ML worker thread.
+pub enum WorkerCmd {
+    SetListening(bool),
+    ToggleVoice(String),
+    SelectAll,
+    ClearGuests,
+    UpdateSettings(EngineSettings),
+    StartEnrollment(Option<String>),
+    CancelEnrollment,
+    FinishEnrollment {
+        name: String,
+        is_self: bool,
+        append: bool,
+        reply: Sender<Result<VoiceProfile, String>>,
+    },
+    SaveGuest {
+        guest_id: String,
+        name: String,
+        is_self: bool,
+        reply: Sender<Result<VoiceProfile, String>>,
+    },
+    RenameVoice {
+        id: String,
+        name: String,
+        reply: Sender<Result<VoiceProfile, String>>,
+    },
+    SetSelfVoice {
+        id: String,
+        is_self: bool,
+        reply: Sender<Result<VoiceProfile, String>>,
+    },
+    DeleteVoice {
+        id: String,
+        reply: Sender<Result<(), String>>,
+    },
+    PlayPreview(String),
+}
+
+/// Lock-free-to-UI snapshot cache (held only for microseconds; NEVER held during ML inference!).
+pub struct SharedSnapshot {
+    pub status: EngineStatus,
+    pub profiles: Vec<VoiceProfile>,
+}
+
+/// Thread-safe handle owned by Tauri state with ZERO lock contention during ONNX/CoreML inference.
 pub struct VoiceLockRuntime {
-    pub processor: Arc<Mutex<StreamProcessor>>,
+    pub shared: Arc<Mutex<SharedSnapshot>>,
+    pub cmd_tx: Mutex<Sender<WorkerCmd>>,
     running: Arc<AtomicBool>,
 }
 
 impl VoiceLockRuntime {
     pub fn start(voicebook_dir: &Path, resource_dir: Option<&Path>) -> Self {
         let store = VoicebookStore::open(voicebook_dir).expect("failed to open voicebook store");
+        let initial_profiles = store.list_profiles();
         let backend: Box<dyn InferenceBackend> = match resolve_model_paths(resource_dir) {
             Some((sep, cam)) => match OnnxVoiceLockBackend::load(&sep, &cam) {
                 Ok(real) => Box::new(real),
                 Err(e) => {
-                    log::warn!("Failed to load ONNX models ({e}); using fallback backend");
+                    log::warn!("Failed to load ML models ({e}); using fallback backend");
                     Box::new(FallbackBackend::new())
                 }
             },
             None => Box::new(FallbackBackend::new()),
         };
+
         let proc = StreamProcessor::new(backend, store, Arc::new(NoopAudioSink));
-        let processor = Arc::new(Mutex::new(proc));
+        let initial_status = proc.snapshot_status();
+        let shared = Arc::new(Mutex::new(SharedSnapshot {
+            status: initial_status,
+            profiles: initial_profiles,
+        }));
+        let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
         let running = Arc::new(AtomicBool::new(true));
 
-        let proc_bg = Arc::clone(&processor);
+        let shared_bg = Arc::clone(&shared);
         let run_bg = Arc::clone(&running);
-        thread::spawn(move || audio_worker_loop(proc_bg, run_bg));
+        thread::spawn(move || audio_worker_loop(proc, cmd_rx, shared_bg, run_bg));
 
-        Self { processor, running }
+        Self {
+            shared,
+            cmd_tx: Mutex::new(cmd_tx),
+            running,
+        }
+    }
+
+    pub fn send_cmd(&self, cmd: WorkerCmd) -> Result<(), String> {
+        self.cmd_tx
+            .lock()
+            .map_err(|e| e.to_string())?
+            .send(cmd)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -370,7 +436,63 @@ impl Drop for VoiceLockRuntime {
     }
 }
 
-fn audio_worker_loop(processor: Arc<Mutex<StreamProcessor>>, running: Arc<AtomicBool>) {
+fn drain_commands(proc: &mut StreamProcessor, cmd_rx: &Receiver<WorkerCmd>) -> bool {
+    let mut dirty = false;
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        dirty = true;
+        match cmd {
+            WorkerCmd::SetListening(v) => proc.listening = v,
+            WorkerCmd::ToggleVoice(id) => proc.tracker.toggle_selection(&id),
+            WorkerCmd::SelectAll => proc.tracker.select_all(),
+            WorkerCmd::ClearGuests => proc.tracker.clear_guests(),
+            WorkerCmd::UpdateSettings(s) => {
+                if proc.settings.prefer_bluetooth_mic != s.prefer_bluetooth_mic {
+                    configure_platform_audio_session(s.prefer_bluetooth_mic);
+                }
+                proc.settings = s;
+            }
+            WorkerCmd::StartEnrollment(target) => proc.start_enrollment(target),
+            WorkerCmd::CancelEnrollment => proc.cancel_enrollment(),
+            WorkerCmd::FinishEnrollment { name, is_self, append, reply } => {
+                let _ = reply.send(proc.finish_enrollment(name, is_self, append));
+            }
+            WorkerCmd::SaveGuest { guest_id, name, is_self, reply } => {
+                let _ = reply.send(proc.save_guest(&guest_id, name, is_self));
+            }
+            WorkerCmd::RenameVoice { id, name, reply } => {
+                let _ = reply.send(proc.voicebook.rename_voice(&id, name).map_err(|e| e.to_string()));
+            }
+            WorkerCmd::SetSelfVoice { id, is_self, reply } => {
+                let _ = reply.send(proc.voicebook.set_self_voice(&id, is_self).map_err(|e| e.to_string()));
+            }
+            WorkerCmd::DeleteVoice { id, reply } => {
+                let res = proc.voicebook.delete_voice(&id).map_err(|e| e.to_string());
+                if res.is_ok() {
+                    proc.tracker.remove_familiar_id(&id);
+                }
+                let _ = reply.send(res);
+            }
+            WorkerCmd::PlayPreview(id) => {
+                let _ = proc.queue_preview(&id);
+            }
+        }
+    }
+    dirty
+}
+
+fn sync_snapshot(proc: &StreamProcessor, shared: &Arc<Mutex<SharedSnapshot>>) {
+    if let Ok(mut guard) = shared.lock() {
+        guard.status = proc.snapshot_status();
+        guard.profiles = proc.voicebook.list_profiles();
+    }
+}
+
+fn audio_worker_loop(
+    mut proc: StreamProcessor,
+    cmd_rx: Receiver<WorkerCmd>,
+    shared: Arc<Mutex<SharedSnapshot>>,
+    running: Arc<AtomicBool>,
+) {
     let mut io_opt = start_audio_io().ok();
     let mut hw_rate = io_opt.as_ref().map(|h| h.sample_rate).unwrap_or(48_000);
     let mut down = StreamingResampler::new(hw_rate, MODEL_SAMPLE_RATE);
@@ -383,6 +505,10 @@ fn audio_worker_loop(processor: Arc<Mutex<StreamProcessor>>, running: Arc<Atomic
     let mut last_io_retry = Instant::now();
 
     while running.load(Ordering::Relaxed) {
+        if drain_commands(&mut proc, &cmd_rx) {
+            sync_snapshot(&proc, &shared);
+        }
+
         if io_opt.is_none() && last_io_retry.elapsed() > Duration::from_millis(1_500) {
             last_io_retry = Instant::now();
             if let Ok(handle) = start_audio_io() {
@@ -392,12 +518,13 @@ fn audio_worker_loop(processor: Arc<Mutex<StreamProcessor>>, running: Arc<Atomic
                 io_opt = Some(handle);
             }
         }
+
         if last_route_check.elapsed() > Duration::from_secs(2) {
-            if let Ok(mut p) = processor.lock() {
-                p.route = detect_audio_route();
-            }
+            proc.route = detect_audio_route();
+            sync_snapshot(&proc, &shared);
             last_route_check = Instant::now();
         }
+
         if let Some(ref mut io) = io_opt {
             raw_buf.clear();
             while raw_buf.len() < 2_048 {
@@ -412,11 +539,13 @@ fn audio_worker_loop(processor: Arc<Mutex<StreamProcessor>>, running: Arc<Atomic
             }
             if hop_acc.len() >= HOP_SAMPLES {
                 let hop: Vec<f32> = hop_acc.drain(..HOP_SAMPLES).collect();
-                let out_16k = processor.lock().map(|mut p| p.process_hop(&hop)).unwrap_or_default();
+                let out_16k = proc.process_hop(&hop);
                 up.process(&out_16k, &mut up_buf);
                 for &s in &up_buf {
                     let _ = io.out_prod.try_push(s);
                 }
+                drain_commands(&mut proc, &cmd_rx);
+                sync_snapshot(&proc, &shared);
                 continue;
             }
         }

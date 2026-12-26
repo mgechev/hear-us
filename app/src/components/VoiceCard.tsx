@@ -1,5 +1,6 @@
 import { Show } from "solid-js";
 import type { RoomVoice } from "../types";
+import { CheckIcon } from "./Icons";
 
 interface VoiceCardProps {
   voice: RoomVoice;
@@ -31,15 +32,16 @@ export function VoiceCard(props: VoiceCardProps) {
         aria-pressed={props.voice.selected ? "true" : "false"}
         onClick={() => props.onToggle(props.voice)}
       >
-        <div
-          class={`voice-avatar ${isSpeaking() ? "speaking-ring" : ""}`}
-          style={{ "background-color": props.voice.avatar_color }}
-          aria-hidden="true"
-        >
-          {initialsOf(props.voice.name)}
-        </div>
-
-        <div>
+        <div class="voice-card-top">
+          <div class="voice-avatar" aria-hidden="true">
+            {initialsOf(props.voice.name)}
+            <span
+              class="voice-avatar-dot"
+              style={{
+                "background-color": isSpeaking() ? "var(--status-success)" : props.voice.avatar_color,
+              }}
+            />
+          </div>
           <div class="voice-name">
             {props.voice.name}
             <Show when={props.voice.is_self}>
@@ -47,12 +49,17 @@ export function VoiceCard(props: VoiceCardProps) {
               <span class="voice-state-badge">Me</span>
             </Show>
           </div>
-          <div class={`voice-state-badge ${isSpeaking() ? "speaking" : ""}`}>
-            <span aria-hidden="true">{props.voice.selected ? "✓" : isSpeaking() ? "●" : "○"}</span>
-            <span>
-              {props.voice.selected ? "Listening" : stateLabel(props.voice.state)}
-            </span>
-          </div>
+        </div>
+
+        <div
+          class={`voice-state-badge ${
+            props.voice.selected ? "selected" : isSpeaking() ? "speaking" : ""
+          }`}
+        >
+          <Show when={props.voice.selected}>
+            <CheckIcon />
+          </Show>
+          <span>{props.voice.selected ? "Focused" : stateLabel(props.voice.state)}</span>
         </div>
       </button>
 

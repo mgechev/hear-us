@@ -1,4 +1,5 @@
 import { Show, createEffect } from "solid-js";
+import { HeadphonesIcon, UsersIcon } from "./components/Icons";
 import { ListenScreen } from "./screens/ListenScreen";
 import { VoicesScreen } from "./screens/VoicesScreen";
 import { activeTab, announcement, cleanupStore, initStore, setActiveTab } from "./state/store";
@@ -19,10 +20,10 @@ export function App() {
       </a>
 
       <header class="top-header">
-        <h1 class="brand-title">HearUs</h1>
-        <span style={{ color: "var(--text-muted)", "font-size": "0.9rem", "font-weight": "600" }}>
-          {activeTab() === "listen" ? "Live Focus" : "Voicebook"}
-        </span>
+        <div class="brand-group">
+          <h1 class="brand-title">HearUs</h1>
+          <span class="brand-sub">{activeTab() === "listen" ? "Live Focus" : "Voicebook"}</span>
+        </div>
       </header>
 
       <main id="main-content" tabindex="-1">
@@ -39,7 +40,7 @@ export function App() {
             aria-current={activeTab() === "listen" ? "page" : undefined}
             onClick={() => setActiveTab("listen")}
           >
-            <span aria-hidden="true">🎧</span>
+            <HeadphonesIcon />
             <span>Listen</span>
           </button>
           <button
@@ -48,7 +49,7 @@ export function App() {
             aria-current={activeTab() === "voices" ? "page" : undefined}
             onClick={() => setActiveTab("voices")}
           >
-            <span aria-hidden="true">🗣</span>
+            <UsersIcon />
             <span>Voices</span>
           </button>
         </div>

@@ -1,6 +1,7 @@
 import { For, Show, createSignal } from "solid-js";
 import { ConfirmDeleteDialog } from "../components/Dialogs";
 import { EnrollDialog } from "../components/EnrollDialog";
+import { PlayIcon, PlusIcon } from "../components/Icons";
 import {
   abortEnrollment,
   beginEnrollment,
@@ -62,20 +63,21 @@ export function VoicesScreen() {
       <button
         type="button"
         class="btn btn-primary"
-        style={{ width: "100%", "font-size": "1.1rem", "min-block-size": "56px" }}
+        style={{ width: "100%", "min-block-size": "48px" }}
         onClick={() => void openNewEnrollment()}
       >
-        + Teach a New Voice
+        <PlusIcon />
+        <span>Teach a New Voice</span>
       </button>
 
       <Show
         when={voices().length > 0}
         fallback={
-          <div class="empty-state" style={{ "margin-top": "16px" }}>
-            <p style={{ margin: "0 0 8px", "font-weight": "700", color: "var(--text-primary)" }}>
+          <div class="empty-state" style={{ "margin-top": "14px" }}>
+            <p style={{ margin: "0 0 6px", "font-weight": "600", color: "var(--text-primary)" }}>
               No saved voices yet
             </p>
-            <p style={{ margin: 0 }}>
+            <p style={{ margin: 0, color: "var(--text-muted)" }}>
               Record 10–15 seconds of a family member or friend speaking so HearUs can lock onto their voice in noisy restaurants.
             </p>
           </div>
@@ -87,12 +89,12 @@ export function VoicesScreen() {
               <li class="profile-card">
                 <div class="profile-header">
                   <div class="profile-meta">
-                    <div
-                      class="voice-avatar"
-                      style={{ "background-color": profile.avatar_color }}
-                      aria-hidden="true"
-                    >
+                    <div class="voice-avatar" aria-hidden="true">
                       {profile.name.slice(0, 2).toUpperCase()}
+                      <span
+                        class="voice-avatar-dot"
+                        style={{ "background-color": profile.avatar_color }}
+                      />
                     </div>
                     <div>
                       <Show
@@ -102,7 +104,7 @@ export function VoicesScreen() {
                             {profile.name}
                             <Show when={profile.is_self}>
                               {" "}
-                              <span class="voice-state-badge speaking">My Voice</span>
+                              <span class="voice-state-badge selected">My Voice</span>
                             </Show>
                           </div>
                         }
@@ -131,9 +133,11 @@ export function VoicesScreen() {
                         </form>
                       </Show>
 
-                      <div style={{ color: "var(--text-muted)", "font-size": "0.9rem" }}>
-                        {qualityLabel(profile.quality_score)} •{" "}
-                        {Math.round(profile.enrolled_speech_sec)}s enrolled
+                      <div
+                        class="mono-tabular"
+                        style={{ color: "var(--text-muted)", "font-size": "0.78rem", "margin-top": "2px" }}
+                      >
+                        {qualityLabel(profile.quality_score)} · {Math.round(profile.enrolled_speech_sec)}s enrolled
                       </div>
                     </div>
                   </div>
@@ -144,18 +148,14 @@ export function VoicesScreen() {
                     aria-label={`Play 2-second preview for ${profile.name}`}
                     onClick={() => void previewSavedVoice(profile.id)}
                   >
-                    <span aria-hidden="true">▶</span>
-                    <span>2s</span>
+                    <PlayIcon />
+                    <span class="mono-tabular">2s</span>
                   </button>
                 </div>
 
                 <div class="profile-actions">
-                  <button
-                    type="button"
-                    class="btn"
-                    onClick={() => void openRenew(profile)}
-                  >
-                    Renew / Improve
+                  <button type="button" class="btn" onClick={() => void openRenew(profile)}>
+                    Renew
                   </button>
 
                   <button
@@ -175,7 +175,7 @@ export function VoicesScreen() {
                     aria-pressed={profile.is_self ? "true" : "false"}
                     onClick={() => void toggleSelfVoice(profile.id, !profile.is_self)}
                   >
-                    {profile.is_self ? "Unmark My Voice" : "Mark as My Voice"}
+                    {profile.is_self ? "Unmark Me" : "Mark as Me"}
                   </button>
 
                   <button

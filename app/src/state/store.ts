@@ -7,6 +7,11 @@ const [status, setStatus] = createSignal<EngineStatus>(api.defaultStatus());
 const [voices, setVoices] = createSignal<VoiceProfile[]>([]);
 const [announcement, setAnnouncement] = createSignal<string>("");
 
+// Prevent background 4 Hz status ticks from snapping sliders/controls back mid-interaction.
+let suppressSettingsSyncUntil = 0;
+let settingsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSettings: EngineSettings | null = null;
+
 function announce(message: string): void {
   setAnnouncement("");
   queueMicrotask(() => setAnnouncement(message));
@@ -18,7 +23,7 @@ async function refreshAll(): Promise<void> {
     setStatus(st);
     setVoices(list);
   } catch (err) {
-    console.warn("VoiceLock refresh error:", err);
+    console.warn("HearUs refresh error:", err);
   }
 }
 
@@ -27,11 +32,21 @@ let unlistenFn: (() => void) | null = null;
 export async function initStore(): Promise<void> {
   await refreshAll();
   if (!unlistenFn) {
-    unlistenFn = await api.subscribeStatus((next) => setStatus(next));
+    unlistenFn = await api.subscribeStatus((next) => {
+      if (Date.now() < suppressSettingsSyncUntil) {
+        setStatus((prev) => ({ ...next, settings: prev.settings }));
+      } else {
+        setStatus(next);
+      }
+    });
   }
 }
 
 export function cleanupStore(): void {
+  if (settingsFlushTimer) {
+    clearTimeout(settingsFlushTimer);
+    settingsFlushTimer = null;
+  }
   if (unlistenFn) {
     unlistenFn();
     unlistenFn = null;
@@ -40,98 +55,116 @@ export function cleanupStore(): void {
 
 export async function toggleListening(): Promise<void> {
   const next = !status().listening;
+  setStatus((s) => ({ ...s, listening: next }));
   if (api.isTauriRuntime()) {
-    setStatus(await api.setListening(next));
-  } else {
-    setStatus((s) => ({ ...s, listening: next }));
+    void api.setListening(next);
   }
   announce(next ? "Active listening resumed" : "Listening paused");
 }
 
 export async function toggleVoiceSelection(id: string, name: string): Promise<void> {
+  let nowSelected = false;
+  setStatus((s) => {
+    const exists = s.selected_ids.includes(id);
+    nowSelected = !exists;
+    const selected_ids = exists
+      ? s.selected_ids.filter((x) => x !== id)
+      : [...s.selected_ids, id];
+    return {
+      ...s,
+      selected_ids,
+      all_voices_mode: selected_ids.length === 0,
+      room_voices: s.room_voices.map((v) => ({ ...v, selected: selected_ids.includes(v.id) })),
+    };
+  });
   if (api.isTauriRuntime()) {
-    setStatus(await api.toggleVoice(id));
-  } else {
-    setStatus((s) => {
-      const exists = s.selected_ids.includes(id);
-      const selected_ids = exists
-        ? s.selected_ids.filter((x) => x !== id)
-        : [...s.selected_ids, id];
-      return {
-        ...s,
-        selected_ids,
-        all_voices_mode: selected_ids.length === 0,
-        room_voices: s.room_voices.map((v) => ({ ...v, selected: selected_ids.includes(v.id) })),
-      };
-    });
+    void api.toggleVoice(id);
   }
-  const nowSelected = status().selected_ids.includes(id);
   announce(nowSelected ? `Focused on ${name}` : `Removed ${name} from focus`);
 }
 
 export async function selectAllVoices(): Promise<void> {
+  setStatus((s) => ({
+    ...s,
+    selected_ids: [],
+    all_voices_mode: true,
+    room_voices: s.room_voices.map((v) => ({ ...v, selected: false })),
+  }));
   if (api.isTauriRuntime()) {
-    setStatus(await api.selectAllVoices());
-  } else {
-    setStatus((s) => ({
-      ...s,
-      selected_ids: [],
-      all_voices_mode: true,
-      room_voices: s.room_voices.map((v) => ({ ...v, selected: false })),
-    }));
+    void api.selectAllVoices();
   }
   announce("Listening to all voices");
 }
 
 export async function clearGuests(): Promise<void> {
+  setStatus((s) => ({
+    ...s,
+    room_voices: s.room_voices.filter((v) => !v.is_guest),
+  }));
   if (api.isTauriRuntime()) {
-    setStatus(await api.clearGuests());
-  } else {
-    setStatus((s) => ({
-      ...s,
-      room_voices: s.room_voices.filter((v) => !v.is_guest),
-    }));
+    void api.clearGuests();
   }
   announce("Cleared heard guests");
 }
 
-async function applySettings(patch: Partial<EngineSettings>): Promise<void> {
-  const next: EngineSettings = { ...status().settings, ...patch };
+function flushSettings(): void {
+  if (!pendingSettings) return;
+  const toSend = pendingSettings;
+  pendingSettings = null;
   if (api.isTauriRuntime()) {
-    setStatus(await api.updateSettings(next));
-  } else {
-    setStatus((s) => ({ ...s, settings: next }));
+    void api.updateSettings(toSend);
   }
 }
 
-export const setIsolationStrength = (strength: number) =>
-  applySettings({ isolation_strength: Math.max(0.5, Math.min(1.0, strength)) });
+function applySettings(patch: Partial<EngineSettings>, coalesce = false): void {
+  const next: EngineSettings = { ...status().settings, ...patch };
+  suppressSettingsSyncUntil = Date.now() + 450;
+  setStatus((s) => ({ ...s, settings: next }));
+  pendingSettings = next;
+
+  if (!coalesce) {
+    if (settingsFlushTimer) {
+      clearTimeout(settingsFlushTimer);
+      settingsFlushTimer = null;
+    }
+    flushSettings();
+    return;
+  }
+
+  if (!settingsFlushTimer) {
+    settingsFlushTimer = setTimeout(() => {
+      settingsFlushTimer = null;
+      flushSettings();
+    }, 60);
+  }
+}
+
+export const setIsolationStrength = (strength: number, immediate = false) =>
+  applySettings({ isolation_strength: Math.max(0.5, Math.min(1.0, strength)) }, !immediate);
 
 export const setTrebleBoost = (treble_boost: TrebleBoost) =>
-  applySettings({ treble_boost });
+  applySettings({ treble_boost }, false);
 
 export const toggleMuteSelf = () =>
-  applySettings({ mute_self: !status().settings.mute_self });
+  applySettings({ mute_self: !status().settings.mute_self }, false);
 
 export const setPreferBluetoothMic = (prefer_bluetooth_mic: boolean) =>
-  applySettings({ prefer_bluetooth_mic });
+  applySettings({ prefer_bluetooth_mic }, false);
 
 export async function beginEnrollment(targetProfileId: string | null): Promise<void> {
+  setStatus((s) => ({
+    ...s,
+    enrollment: { ...s.enrollment, active: true, target_profile_id: targetProfileId, speech_sec: 0 },
+  }));
   if (api.isTauriRuntime()) {
-    setStatus(await api.startEnrollment(targetProfileId));
-  } else {
-    setStatus((s) => ({
-      ...s,
-      enrollment: { ...s.enrollment, active: true, target_profile_id: targetProfileId, speech_sec: 5.2 },
-    }));
+    void api.startEnrollment(targetProfileId);
   }
 }
 
 export async function abortEnrollment(): Promise<void> {
+  setStatus((s) => ({ ...s, enrollment: { ...s.enrollment, active: false } }));
   if (api.isTauriRuntime()) {
-    setStatus(await api.cancelEnrollment());
-  } else {
-    setStatus((s) => ({ ...s, enrollment: { ...s.enrollment, active: false } }));
+    void api.cancelEnrollment();
   }
 }
 
@@ -177,7 +210,7 @@ export async function removeSavedVoice(id: string, name: string): Promise<void> 
 
 export async function previewSavedVoice(id: string): Promise<void> {
   if (api.isTauriRuntime()) {
-    await api.playVoicePreview(id);
+    void api.playVoicePreview(id);
   }
   announce("Playing 2-second voice preview");
 }

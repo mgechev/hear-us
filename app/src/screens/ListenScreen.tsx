@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { AudioRoutePill } from "../components/AudioRoutePill";
 import { SaveGuestDialog, SettingsDialog } from "../components/Dialogs";
+import { ChevronIcon, PauseIcon, PlayIcon, SettingsIcon, SlidersIcon } from "../components/Icons";
 import { VoiceCard } from "../components/VoiceCard";
 import {
   clearGuests,
@@ -40,8 +41,15 @@ export function ListenScreen() {
     <section aria-label="Active listening">
       <div class="status-bar">
         <div class="live-indicator">
-          <span class={`live-dot ${status().listening ? "" : "paused"}`} aria-hidden="true" />
-          <span>{status().listening ? "Active Listening" : "Paused"}</span>
+          <span class={`live-led ${status().listening ? "" : "paused"}`} aria-hidden="true" />
+          <div class="live-text-stack">
+            <span class="live-label">{status().listening ? "Active Listening" : "Paused"}</span>
+            <span class="live-sub mono-tabular">
+              {status().latency_ms > 0
+                ? `${status().latency_ms.toFixed(0)} ms · RTF ${status().rtf.toFixed(2)}`
+                : status().model_name}
+            </span>
+          </div>
         </div>
 
         <button
@@ -50,7 +58,10 @@ export function ListenScreen() {
           aria-pressed={!status().listening ? "true" : "false"}
           onClick={() => void toggleListening()}
         >
-          {status().listening ? "Pause" : "Resume"}
+          <Show when={status().listening} fallback={<PlayIcon />}>
+            <PauseIcon />
+          </Show>
+          <span>{status().listening ? "Pause" : "Resume"}</span>
         </button>
       </div>
 
@@ -88,17 +99,17 @@ export function ListenScreen() {
         when={status().room_voices.length > 0}
         fallback={
           <div class="empty-state">
-            <p style={{ margin: "0 0 8px", "font-weight": "700", color: "var(--text-primary)" }}>
-              Listening to the room…
+            <p style={{ margin: "0 0 6px", "font-weight": "600", color: "var(--text-primary)" }}>
+              Listening to the room
             </p>
-            <p style={{ margin: 0 }}>
-              Anyone who speaks will appear here as Guest 1, Guest 2, etc., or teach familiar people in the Voices tab.
+            <p style={{ margin: 0, color: "var(--text-muted)" }}>
+              Unfamiliar speakers appear as Guest 1, Guest 2, etc., or teach familiar people in the Voices tab.
             </p>
           </div>
         }
       >
         <Show when={activeOrSelected().length > 0}>
-          <h2 class="section-heading">Speaking &amp; Selected</h2>
+          <h2 class="section-heading">Speaking &amp; Focused</h2>
           <ul class="voice-grid" role="list">
             <For each={activeOrSelected()}>
               {(voice) => (
@@ -113,7 +124,7 @@ export function ListenScreen() {
         </Show>
 
         <Show when={quietVoices().length > 0}>
-          <h2 class="section-heading">Recently Heard (Quiet)</h2>
+          <h2 class="section-heading">Recently Heard</h2>
           <ul class="voice-grid" role="list">
             <For each={quietVoices()}>
               {(voice) => (
@@ -147,22 +158,22 @@ export function ListenScreen() {
         <div class="control-strip-header">
           <button
             type="button"
-            class="btn"
+            class="strip-toggle-btn"
             aria-expanded={controlsOpen() ? "true" : "false"}
             onClick={() => setControlsOpen((v) => !v)}
           >
-            <span>Sound Controls</span>
-            <span aria-hidden="true">{controlsOpen() ? "▾" : "▸"}</span>
+            <SlidersIcon />
+            <span>Output Controls</span>
+            <ChevronIcon open={controlsOpen()} />
           </button>
 
           <button
             type="button"
-            class="btn"
+            class="icon-btn"
             aria-label="Audio and model settings"
             onClick={() => setSettingsOpen(true)}
           >
-            <span aria-hidden="true">⚙</span>
-            <span>Settings</span>
+            <SettingsIcon />
           </button>
         </div>
 
@@ -171,41 +182,42 @@ export function ListenScreen() {
             <div class="slider-row">
               <div class="slider-label-row">
                 <label for="isolation-strength-slider">Isolation Strength</label>
-                <span>{strengthPct()}%</span>
+                <span class="slider-value mono-tabular">{strengthPct()}%</span>
               </div>
               <input
                 id="isolation-strength-slider"
                 type="range"
                 min="50"
                 max="100"
-                step="5"
+                step="1"
                 value={strengthPct()}
-                onInput={(e) => void setIsolationStrength(Number(e.currentTarget.value) / 100)}
+                onInput={(e) => setIsolationStrength(Number(e.currentTarget.value) / 100, false)}
+                onChange={(e) => setIsolationStrength(Number(e.currentTarget.value) / 100, true)}
               />
-              <div
-                style={{
-                  display: "flex",
-                  "justify-content": "space-between",
-                  "font-size": "0.85rem",
-                  color: "var(--text-muted)",
-                }}
-              >
+              <div class="slider-ticks">
                 <span>Natural 50%</span>
                 <span>Max Focus 100%</span>
               </div>
             </div>
 
             <div>
-              <div style={{ "font-weight": "600", "margin-bottom": "8px" }}>
+              <div
+                style={{
+                  "font-size": "0.85rem",
+                  "font-weight": "500",
+                  color: "var(--text-secondary)",
+                  "margin-bottom": "8px",
+                }}
+              >
                 Clarity / Treble Boost (2–6 kHz)
               </div>
               <div class="segmented-row" role="group" aria-label="Clarity treble boost">
                 {(["off", "mild", "strong"] as TrebleBoost[]).map((level) => (
                   <button
                     type="button"
-                    class="btn btn-pill"
+                    class="segment-btn"
                     aria-pressed={status().settings.treble_boost === level ? "true" : "false"}
-                    onClick={() => void setTrebleBoost(level)}
+                    onClick={() => setTrebleBoost(level)}
                   >
                     {level === "off" ? "Off" : level === "mild" ? "Mild" : "Strong"}
                   </button>
@@ -225,7 +237,7 @@ export function ListenScreen() {
       <SettingsDialog
         open={settingsOpen()}
         status={status()}
-        onToggleBluetoothMic={setPreferBluetoothMic}
+        onToggleBluetoothMic={async (enabled) => setPreferBluetoothMic(enabled)}
         onClose={() => setSettingsOpen(false)}
       />
     </section>
