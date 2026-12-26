@@ -6,8 +6,15 @@ use crate::types::{MODEL_SAMPLE_RATE, RoomVoice, VoiceLiveState};
 
 const GUEST_COLORS: &[&str] = &["#38BDF8", "#A78BFA", "#34D399", "#FBBF24", "#FB7185", "#2DD4BF"];
 const SPEECH_RMS_THRESHOLD: f32 = 0.005;
-const FAMILIAR_MATCH_THRESHOLD: f32 = 0.40;
-const GUEST_MERGE_THRESHOLD: f32 = 0.44;
+const GUEST_CREATE_RMS_THRESHOLD: f32 = 0.015; // Require clear speech (not faint room/bleed noise) to create a Guest
+const BLEED_STEM_RATIO: f32 = 0.25;            // Ignore secondary stem < -12 dB below dominant stem for Guest creation
+const FAMILIAR_MATCH_THRESHOLD: f32 = 0.36;
+const GUEST_MERGE_THRESHOLD: f32 = 0.34;       // Real reverberant rooms yield 0.34–0.50 on 1s CAM++ windows
+const GUEST_CONSOLIDATE_THRESHOLD: f32 = 0.40; // Auto-merge duplicate guests whose centroids converge
+const GUEST_CONFIRM_HITS: u32 = 2;             // Require 2 consistent speech hits before showing a new Guest card
+const PENDING_EXPIRE_MS: u64 = 10_000;
+const GUEST_IDLE_PRUNE_MS: u64 = 90_000;
+const MAX_ACTIVE_GUESTS: usize = 4;
 const EMA_ALPHA: f32 = 0.42;
 const TARGET_STREAM_THRESHOLD: f32 = 0.14;
 const SPLIT_SPEAKER_SECOND_STEM_POS: f32 = 0.25;
@@ -56,6 +63,15 @@ struct GuestCluster {
     presence: PresenceState,
 }
 
+#[derive(Debug, Clone)]
+struct PendingGuest {
+    centroid: Vec<f32>,
+    hits: u32,
+    audio_16k: Vec<f32>,
+    speech_sec: f32,
+    last_heard_ms: u64,
+}
+
 /// Output of one streaming hop: which stems to route to headphones and active labels.
 #[derive(Debug, Clone)]
 pub struct RoutingDecision {
@@ -68,6 +84,7 @@ pub struct RoutingDecision {
 pub struct SpeakerTracker {
     familiar_presence: HashMap<String, PresenceState>,
     guests: Vec<GuestCluster>,
+    pending_guests: Vec<PendingGuest>,
     next_guest_num: u32,
     selected_ids: HashSet<String>,
     prev_pos_score: f32,
@@ -79,6 +96,7 @@ impl SpeakerTracker {
         Self {
             familiar_presence: HashMap::new(),
             guests: Vec::new(),
+            pending_guests: Vec::new(),
             next_guest_num: 1,
             selected_ids: HashSet::new(),
             prev_pos_score: 0.0,
@@ -111,6 +129,7 @@ impl SpeakerTracker {
             self.selected_ids.remove(&g.id);
         }
         self.guests.clear();
+        self.pending_guests.clear();
         self.next_guest_num = 1;
     }
 
@@ -145,8 +164,11 @@ impl SpeakerTracker {
         let mut stem_matched_ids: [Option<String>; 2] = [None, None];
         let mut stem_is_self = [false, false];
 
+        let stem_rms = [rms(stems_hop[0]), rms(stems_hop[1])];
+        let dominant_rms = stem_rms[0].max(stem_rms[1]);
+
         for s in 0..2 {
-            let energy = rms(stems_hop[s]);
+            let energy = stem_rms[s];
             if energy < SPEECH_RMS_THRESHOLD {
                 continue;
             }
@@ -161,13 +183,22 @@ impl SpeakerTracker {
                 let st = self.familiar_presence.entry(fam_id).or_default();
                 update_presence(st, sim, energy, true, now_ms);
             } else {
-                let (guest_id, guest_name) = self.match_or_create_guest(emb, stems_hop[s], hop_sec, energy, now_ms);
-                active_ids_this_hop.insert(guest_id.clone());
-                active_labels.push(guest_name);
-                stem_matched_ids[s] = Some(guest_id);
+                // Only allow a clear, non-bleed stem to create/promote a brand-new Guest.
+                let is_residual_bleed =
+                    dominant_rms > GUEST_CREATE_RMS_THRESHOLD && energy < dominant_rms * BLEED_STEM_RATIO;
+                let allow_create = energy >= GUEST_CREATE_RMS_THRESHOLD && !is_residual_bleed;
+                if let Some((guest_id, guest_name)) =
+                    self.match_or_promote_guest(emb, stems_hop[s], hop_sec, energy, now_ms, allow_create)
+                {
+                    active_ids_this_hop.insert(guest_id.clone());
+                    active_labels.push(guest_name);
+                    stem_matched_ids[s] = Some(guest_id);
+                }
             }
         }
 
+        self.prune_stale(now_ms);
+        self.consolidate_duplicate_guests();
         self.decay_inactive_voices(familiar, &active_ids_this_hop, now_ms);
         let (stem_gains, best_pos_score) = self.compute_stem_gains(
             stems_hop,
@@ -243,14 +274,16 @@ impl SpeakerTracker {
         voices
     }
 
-    fn match_or_create_guest(
+    fn match_or_promote_guest(
         &mut self,
         emb: &[f32],
         hop_pcm: &[f32],
         hop_sec: f32,
         energy: f32,
         now_ms: u64,
-    ) -> (String, String) {
+        allow_create: bool,
+    ) -> Option<(String, String)> {
+        // 1. Try matching an existing confirmed Guest.
         let mut best_idx = None;
         let mut best_sim = GUEST_MERGE_THRESHOLD;
         for (idx, g) in self.guests.iter().enumerate() {
@@ -262,7 +295,7 @@ impl SpeakerTracker {
         }
         if let Some(idx) = best_idx {
             let g = &mut self.guests[idx];
-            let alpha = 0.25_f32;
+            let alpha = 0.22_f32;
             for (c, &e) in g.centroid.iter_mut().zip(emb.iter()) {
                 *c = (1.0 - alpha) * *c + alpha * e;
             }
@@ -271,7 +304,92 @@ impl SpeakerTracker {
             g.speech_sec += hop_sec;
             append_capped(&mut g.audio_16k, hop_pcm, MAX_GUEST_AUDIO_SAMPLES);
             update_presence(&mut g.presence, best_sim, energy, true, now_ms);
-            return (g.id.clone(), g.name.clone());
+            return Some((g.id.clone(), g.name.clone()));
+        }
+
+        if !allow_create {
+            return None;
+        }
+
+        // 2. Match or create a pending candidate; only promote once consistently heard.
+        let mut pend_idx = None;
+        let mut pend_sim = GUEST_MERGE_THRESHOLD;
+        for (idx, p) in self.pending_guests.iter().enumerate() {
+            let sim = cosine_similarity(emb, &p.centroid);
+            if sim > pend_sim {
+                pend_sim = sim;
+                pend_idx = Some(idx);
+            }
+        }
+
+        if let Some(idx) = pend_idx {
+            let p = &mut self.pending_guests[idx];
+            let alpha = 0.35_f32;
+            for (c, &e) in p.centroid.iter_mut().zip(emb.iter()) {
+                *c = (1.0 - alpha) * *c + alpha * e;
+            }
+            l2_normalize(&mut p.centroid);
+            p.hits += 1;
+            p.speech_sec += hop_sec;
+            p.last_heard_ms = now_ms;
+            append_capped(&mut p.audio_16k, hop_pcm, MAX_GUEST_AUDIO_SAMPLES);
+
+            if p.hits < GUEST_CONFIRM_HITS {
+                return None;
+            }
+            let promoted = self.pending_guests.remove(idx);
+            return Some(self.promote_confirmed_guest(promoted, energy, now_ms));
+        }
+
+        let mut centroid = emb.to_vec();
+        l2_normalize(&mut centroid);
+        let mut audio_16k = Vec::new();
+        append_capped(&mut audio_16k, hop_pcm, MAX_GUEST_AUDIO_SAMPLES);
+        self.pending_guests.push(PendingGuest {
+            centroid,
+            hits: 1,
+            audio_16k,
+            speech_sec: hop_sec,
+            last_heard_ms: now_ms,
+        });
+        if self.pending_guests.len() > 8 {
+            self.pending_guests.remove(0);
+        }
+        None
+    }
+
+    fn promote_confirmed_guest(
+        &mut self,
+        cand: PendingGuest,
+        energy: f32,
+        now_ms: u64,
+    ) -> (String, String) {
+        // Respect room cap: if full, merge into closest guest or replace oldest unselected quiet guest.
+        if self.guests.len() >= MAX_ACTIVE_GUESTS {
+            if let Some((idx, _)) = self
+                .guests
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (i, cosine_similarity(&cand.centroid, &g.centroid)))
+                .filter(|(_, sim)| *sim >= 0.22)
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+            {
+                let g = &mut self.guests[idx];
+                g.speech_sec += cand.speech_sec;
+                append_capped(&mut g.audio_16k, &cand.audio_16k, MAX_GUEST_AUDIO_SAMPLES);
+                update_presence(&mut g.presence, 0.75, energy, true, now_ms);
+                return (g.id.clone(), g.name.clone());
+            }
+            if let Some(evict_idx) = self
+                .guests
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| !self.selected_ids.contains(&g.id))
+                .min_by_key(|(_, g)| g.presence.last_heard_ms)
+                .map(|(i, _)| i)
+            {
+                self.guests.remove(evict_idx);
+            }
         }
 
         let num = self.next_guest_num;
@@ -279,26 +397,62 @@ impl SpeakerTracker {
         let id = format!("guest-{num}");
         let name = format!("Guest {num}");
         let color = GUEST_COLORS[(num as usize - 1) % GUEST_COLORS.len()].to_string();
-        let mut centroid = emb.to_vec();
-        l2_normalize(&mut centroid);
         let mut presence = PresenceState::default();
         update_presence(&mut presence, 0.85, energy, true, now_ms);
         presence.speaking = true;
         presence.ever_heard = true;
 
-        let mut audio_16k = Vec::new();
-        append_capped(&mut audio_16k, hop_pcm, MAX_GUEST_AUDIO_SAMPLES);
         self.guests.push(GuestCluster {
             id: id.clone(),
             name: name.clone(),
             color,
-            centroid,
-            sample_count: 1,
-            audio_16k,
-            speech_sec: hop_sec,
+            centroid: cand.centroid,
+            sample_count: cand.hits,
+            audio_16k: cand.audio_16k,
+            speech_sec: cand.speech_sec,
             presence,
         });
         (id, name)
+    }
+
+    fn prune_stale(&mut self, now_ms: u64) {
+        self.pending_guests
+            .retain(|p| now_ms.saturating_sub(p.last_heard_ms) <= PENDING_EXPIRE_MS);
+        self.guests.retain(|g| {
+            self.selected_ids.contains(&g.id)
+                || now_ms.saturating_sub(g.presence.last_heard_ms) <= GUEST_IDLE_PRUNE_MS
+        });
+    }
+
+    fn consolidate_duplicate_guests(&mut self) {
+        let mut i = 0;
+        while i < self.guests.len() {
+            let mut j = i + 1;
+            while j < self.guests.len() {
+                if cosine_similarity(&self.guests[i].centroid, &self.guests[j].centroid)
+                    >= GUEST_CONSOLIDATE_THRESHOLD
+                {
+                    let dup = self.guests.remove(j);
+                    if self.selected_ids.remove(&dup.id) {
+                        self.selected_ids.insert(self.guests[i].id.clone());
+                    }
+                    let keep = &mut self.guests[i];
+                    for (c, &e) in keep.centroid.iter_mut().zip(dup.centroid.iter()) {
+                        *c = 0.7 * *c + 0.3 * e;
+                    }
+                    l2_normalize(&mut keep.centroid);
+                    keep.sample_count += dup.sample_count;
+                    keep.speech_sec += dup.speech_sec;
+                    keep.presence.last_heard_ms =
+                        keep.presence.last_heard_ms.max(dup.presence.last_heard_ms);
+                    keep.presence.speaking |= dup.presence.speaking;
+                    append_capped(&mut keep.audio_16k, &dup.audio_16k, MAX_GUEST_AUDIO_SAMPLES);
+                } else {
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
     }
 
     fn decay_inactive_voices(&mut self, familiar: &[StoredVoice], active: &HashSet<String>, now_ms: u64) {
@@ -529,15 +683,21 @@ mod tests {
         assert_eq!(initial.len(), 2);
         assert!(initial.iter().all(|v| v.state == VoiceLiveState::ListeningFor));
 
-        // Unknown voice speaks -> creates Guest 1 persistently.
-        tracker.update_hop(&[&loud, &quiet], &[Some(&guest_emb), None], [0.0, 0.0], &familiar, false, 320);
+        // Single brief noise/bleed hit does NOT spawn a phantom guest.
+        let bleed = vec![0.01_f32; 5_120];
+        let noise_emb = make_emb(42);
+        tracker.update_hop(&[&loud, &bleed], &[Some(&guest_emb), Some(&noise_emb)], [0.0, 0.0], &familiar, false, 320);
+        assert_eq!(tracker.build_room_voices(&familiar).len(), 2, "single unconfirmed hit should not create guest");
+
+        // Second consistent speech hit promotes Guest 1 cleanly (and still ignores bleed stem).
+        tracker.update_hop(&[&loud, &bleed], &[Some(&guest_emb), Some(&noise_emb)], [0.0, 0.0], &familiar, false, 640);
         let voices = tracker.build_room_voices(&familiar);
         assert_eq!(voices.len(), 3);
         assert!(voices.iter().any(|v| v.name == "Guest 1" && v.is_guest));
 
         // Select Mom only -> after 5-hop absent debounce, Guest 1 stem is muted (k=0 silence).
         tracker.toggle_selection("mom");
-        let mut dec = tracker.update_hop(&[&loud, &quiet], &[Some(&guest_emb), None], [0.0, 0.0], &familiar, false, 640);
+        let mut dec = tracker.update_hop(&[&loud, &quiet], &[Some(&guest_emb), None], [0.0, 0.0], &familiar, false, 960);
         for step in 1..=5 {
             dec = tracker.update_hop(
                 &[&loud, &quiet],
@@ -545,7 +705,7 @@ mod tests {
                 [0.0, 0.0],
                 &familiar,
                 false,
-                640 + step * 320,
+                960 + step * 320,
             );
         }
         assert_eq!(dec.stem_gains, [0.0, 0.0]);
