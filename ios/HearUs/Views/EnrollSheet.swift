@@ -5,6 +5,7 @@ struct EnrollSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let renewTarget: VoiceProfile?
+    var defaultIsSelf: Bool = false
 
     @State private var name: String = ""
     @State private var isSelf: Bool = false
@@ -50,7 +51,10 @@ struct EnrollSheet: View {
                 .padding(16)
             }
             .background(StudioTheme.canvas.ignoresSafeArea())
-            .navigationTitle(renewTarget.map { "Renew \($0.name)" } ?? "New Voice")
+            .navigationTitle(
+                renewTarget.map { "Renew \($0.name)" }
+                    ?? (defaultIsSelf ? "Your Voice" : "New Voice")
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -68,8 +72,8 @@ struct EnrollSheet: View {
                 }
             }
             .onAppear {
-                name = renewTarget?.name ?? ""
-                isSelf = renewTarget?.isSelf ?? false
+                name = renewTarget?.name ?? (defaultIsSelf ? "Me" : "")
+                isSelf = renewTarget?.isSelf ?? defaultIsSelf
                 appendMode = true
                 store.beginEnrollment(targetProfileId: renewTarget?.id)
             }

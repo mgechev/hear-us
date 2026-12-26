@@ -9,6 +9,8 @@ const SPEECH_RMS_THRESHOLD: f32 = 0.005;
 const GUEST_CREATE_RMS_THRESHOLD: f32 = 0.015; // Require clear speech (not faint room/bleed noise) to create a Guest
 const BLEED_STEM_RATIO: f32 = 0.25;            // Ignore secondary stem < -12 dB below dominant stem for Guest creation
 const FAMILIAR_MATCH_THRESHOLD: f32 = 0.36;
+const SELF_MUTE_THRESHOLD: f32 = 0.26;         // Responsive self-voice cancellation even with close-mic proximity effect
+const SELF_BLEED_MUTE_THRESHOLD: f32 = 0.20;   // Also silence secondary bleed stem when user is talking
 const GUEST_MERGE_THRESHOLD: f32 = 0.34;       // Real reverberant rooms yield 0.34–0.50 on 1s CAM++ windows
 const GUEST_CONSOLIDATE_THRESHOLD: f32 = 0.40; // Auto-merge duplicate guests whose centroids converge
 const GUEST_CONFIRM_HITS: u32 = 2;             // Require 2 consistent speech hits before showing a new Guest card
@@ -16,7 +18,7 @@ const PENDING_EXPIRE_MS: u64 = 10_000;
 const GUEST_IDLE_PRUNE_MS: u64 = 90_000;
 const MAX_ACTIVE_GUESTS: usize = 4;
 const EMA_ALPHA: f32 = 0.42;
-const TARGET_STREAM_THRESHOLD: f32 = 0.14;
+const TARGET_STREAM_THRESHOLD: f32 = 0.18;
 const SPLIT_SPEAKER_SECOND_STEM_POS: f32 = 0.25;
 const SPLIT_SPEAKER_MARGIN: f32 = 0.10;
 const CONTINUITY_PREV_POS_GATE: f32 = 0.25;
@@ -166,6 +168,7 @@ impl SpeakerTracker {
 
         let stem_rms = [rms(stems_hop[0]), rms(stems_hop[1])];
         let dominant_rms = stem_rms[0].max(stem_rms[1]);
+        let mut self_sims = [0.0_f32; 2];
 
         for s in 0..2 {
             let energy = stem_rms[s];
@@ -175,13 +178,24 @@ impl SpeakerTracker {
             let Some(emb) = stem_embs[s] else {
                 continue;
             };
+            self_sims[s] = best_self_similarity(emb, familiar);
             if let Some((fam_id, fam_name, is_self, sim)) = best_familiar_match(emb, familiar) {
                 active_ids_this_hop.insert(fam_id.clone());
                 active_labels.push(fam_name);
                 stem_matched_ids[s] = Some(fam_id.clone());
-                stem_is_self[s] = is_self;
+                stem_is_self[s] = is_self || (mute_self && self_sims[s] >= SELF_MUTE_THRESHOLD && self_sims[s] >= sim - 0.05);
                 let st = self.familiar_presence.entry(fam_id).or_default();
                 update_presence(st, sim, energy, true, now_ms);
+            } else if mute_self && self_sims[s] >= SELF_MUTE_THRESHOLD {
+                // Close-mic proximity effect can reduce self cosine below 0.36; still cancel self cleanly!
+                stem_is_self[s] = true;
+                if let Some(self_voice) = familiar.iter().find(|v| v.profile.is_self) {
+                    active_ids_this_hop.insert(self_voice.profile.id.clone());
+                    active_labels.push(self_voice.profile.name.clone());
+                    stem_matched_ids[s] = Some(self_voice.profile.id.clone());
+                    let st = self.familiar_presence.entry(self_voice.profile.id.clone()).or_default();
+                    update_presence(st, self_sims[s], energy, true, now_ms);
+                }
             } else {
                 // Only allow a clear, non-bleed stem to create/promote a brand-new Guest.
                 let is_residual_bleed =
@@ -194,6 +208,23 @@ impl SpeakerTracker {
                     active_labels.push(guest_name);
                     stem_matched_ids[s] = Some(guest_id);
                 }
+            }
+        }
+
+        // If user is talking right into the iPhone mic, PIT-Pro can leak a faint self-echo
+        // into the other stem — suppress that secondary bleed stem too!
+        if mute_self && (stem_is_self[0] ^ stem_is_self[1]) {
+            let self_s = if stem_is_self[0] { 0 } else { 1 };
+            let other_s = 1 - self_s;
+            let other_is_selected_familiar = stem_matched_ids[other_s]
+                .as_ref()
+                .map(|id| self.selected_ids.contains(id))
+                .unwrap_or(false);
+            if !other_is_selected_familiar
+                && (self_sims[other_s] >= SELF_BLEED_MUTE_THRESHOLD
+                    || stem_rms[other_s] < stem_rms[self_s] * 0.35)
+            {
+                stem_is_self[other_s] = true;
             }
         }
 
@@ -516,9 +547,15 @@ impl SpeakerTracker {
         let best_s = if rank_scores[0] >= rank_scores[1] { 0 } else { 1 };
         let other_s = 1 - best_s;
         let best_pos = pos_scores[best_s].max(0.0);
+        // Only hold debounce when the active stem is NOT clearly another unselected speaker.
+        let clearly_unselected =
+            neg_scores[best_s] > pos_scores[best_s] + 0.05 || rank_scores[best_s] < 0.0;
 
         if self.selected_ids.len() == 1 {
-            if pos_scores[best_s] >= TARGET_STREAM_THRESHOLD {
+            if pos_scores[best_s] >= TARGET_STREAM_THRESHOLD
+                && pos_scores[best_s] >= neg_scores[best_s] - 0.04
+                && rank_scores[best_s] >= 0.05
+            {
                 self.absent_hops = 0;
                 gains[best_s] = 1.0;
                 // When a single selected speaker is split across both PIT stems, keep the
@@ -528,7 +565,10 @@ impl SpeakerTracker {
                 {
                     gains[other_s] = 1.0;
                 }
-            } else if self.absent_hops < ABSENT_DEBOUNCE_HOPS && rank_scores[best_s].is_finite() {
+            } else if !clearly_unselected
+                && self.absent_hops < ABSENT_DEBOUNCE_HOPS
+                && rank_scores[best_s].is_finite()
+            {
                 self.absent_hops += 1;
                 gains[best_s] = 1.0;
             } else {
@@ -537,14 +577,20 @@ impl SpeakerTracker {
         } else {
             let mut any_hit = false;
             for s in 0..2 {
-                if pos_scores[s] >= TARGET_STREAM_THRESHOLD && rank_scores[s] >= 0.08 {
+                if pos_scores[s] >= TARGET_STREAM_THRESHOLD
+                    && pos_scores[s] >= neg_scores[s] - 0.04
+                    && rank_scores[s] >= 0.08
+                {
                     gains[s] = 1.0;
                     any_hit = true;
                 }
             }
             if any_hit {
                 self.absent_hops = 0;
-            } else if self.absent_hops < ABSENT_DEBOUNCE_HOPS && rank_scores[best_s].is_finite() {
+            } else if !clearly_unselected
+                && self.absent_hops < ABSENT_DEBOUNCE_HOPS
+                && rank_scores[best_s].is_finite()
+            {
                 self.absent_hops += 1;
                 gains[best_s] = 1.0;
             } else {
@@ -598,6 +644,14 @@ impl Default for SpeakerTracker {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn best_self_similarity(emb: &[f32], familiar: &[StoredVoice]) -> f32 {
+    familiar
+        .iter()
+        .filter(|v| v.profile.is_self)
+        .map(|v| cosine_similarity(emb, &v.embedding))
+        .fold(0.0_f32, f32::max)
 }
 
 fn best_familiar_match(emb: &[f32], familiar: &[StoredVoice]) -> Option<(String, String, bool, f32)> {
@@ -695,19 +749,30 @@ mod tests {
         assert_eq!(voices.len(), 3);
         assert!(voices.iter().any(|v| v.name == "Guest 1" && v.is_guest));
 
-        // Select Mom only -> after 5-hop absent debounce, Guest 1 stem is muted (k=0 silence).
+        // Select Mom only -> unselected Guest 1 is IMMEDIATELY muted on hop 1 (zero bleed!).
         tracker.toggle_selection("mom");
-        let mut dec = tracker.update_hop(&[&loud, &quiet], &[Some(&guest_emb), None], [0.0, 0.0], &familiar, false, 960);
-        for step in 1..=5 {
-            dec = tracker.update_hop(
-                &[&loud, &quiet],
-                &[Some(&guest_emb), None],
-                [0.0, 0.0],
-                &familiar,
-                false,
-                960 + step * 320,
-            );
-        }
-        assert_eq!(dec.stem_gains, [0.0, 0.0]);
+        let dec = tracker.update_hop(
+            &[&loud, &quiet],
+            &[Some(&guest_emb), None],
+            [0.0, 0.0],
+            &familiar,
+            true,
+            960,
+        );
+        assert_eq!(dec.stem_gains, [0.0, 0.0], "unselected speaker must be muted immediately");
+
+        // All Voices mode with mute_self=true -> self voice is muted while Mom plays through.
+        tracker.select_all();
+        let mom_emb = make_emb(0);
+        let self_emb = make_emb(1);
+        let dec_all = tracker.update_hop(
+            &[&loud, &loud],
+            &[Some(&mom_emb), Some(&self_emb)],
+            [0.0, 0.0],
+            &familiar,
+            true,
+            1280,
+        );
+        assert_eq!(dec_all.stem_gains, [1.0, 0.0], "self voice must be muted in All Voices mode");
     }
 }

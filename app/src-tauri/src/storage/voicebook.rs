@@ -56,6 +56,10 @@ impl VoicebookStore {
         &self.voices
     }
 
+    pub fn has_self_voice(&self) -> bool {
+        self.voices.iter().any(|v| v.profile.is_self)
+    }
+
     pub fn create_voice(
         &mut self,
         name: String,

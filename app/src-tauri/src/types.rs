@@ -96,9 +96,9 @@ pub struct EngineSettings {
 impl Default for EngineSettings {
     fn default() -> Self {
         Self {
-            isolation_strength: 0.90,
+            isolation_strength: 1.00,
             treble_boost: TrebleBoost::Off,
-            mute_self: false,
+            mute_self: true,
             prefer_bluetooth_mic: false,
         }
     }

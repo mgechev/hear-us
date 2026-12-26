@@ -120,9 +120,9 @@ struct EngineSettings: Codable, Equatable {
     }
 
     static let initial = EngineSettings(
-        isolationStrength: 0.90,
+        isolationStrength: 1.00,
         trebleBoost: .off,
-        muteSelf: false,
+        muteSelf: true,
         preferBluetoothMic: false
     )
 }

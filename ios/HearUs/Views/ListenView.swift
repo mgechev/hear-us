@@ -5,10 +5,15 @@ struct ListenView: View {
     var onSwitchToVoices: () -> Void
 
     @State private var showSettings = false
+    @State private var showEnrollSelf = false
     @State private var guestToSave: RoomVoice?
     @State private var hapticCount = 0
 
     private var status: EngineStatus { store.status }
+
+    private var hasSelfVoice: Bool {
+        store.voices.contains { $0.isSelf } || status.roomVoices.contains { $0.isSelf }
+    }
 
     private var hasGuests: Bool {
         status.roomVoices.contains { $0.isGuest }
@@ -19,13 +24,15 @@ struct ListenView: View {
             return "Audio passthrough paused"
         }
         if status.allVoicesMode {
-            return "Enhancing all nearby voices"
+            return (status.settings.muteSelf && hasSelfVoice)
+                ? "Everyone except you"
+                : "Enhancing all nearby voices"
         }
         let names = status.roomVoices.filter(\.selected).map(\.name)
         if names.isEmpty {
             return "Focused voice mode"
         }
-        return "Focused on \(names.joined(separator: ", "))"
+        return "Only \(names.joined(separator: ", "))"
     }
 
     var body: some View {
@@ -36,6 +43,10 @@ struct ListenView: View {
 
                     if status.route.feedbackDetected {
                         feedbackBanner
+                    }
+
+                    if status.settings.muteSelf && !hasSelfVoice {
+                        selfVoicePromptCard
                     }
 
                     roomVoicesSection
@@ -67,6 +78,9 @@ struct ListenView: View {
             }
             .sheet(isPresented: $showSettings) {
                 SettingsSheet()
+            }
+            .sheet(isPresented: $showEnrollSelf) {
+                EnrollSheet(renewTarget: nil, defaultIsSelf: true)
             }
             .sheet(item: $guestToSave) { guest in
                 SaveGuestSheet(guest: guest)
@@ -205,6 +219,49 @@ struct ListenView: View {
         )
     }
 
+    private var selfVoicePromptCard: some View {
+        Button {
+            hapticCount += 1
+            showEnrollSelf = true
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(StudioTheme.accent.opacity(0.16))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: "mic.slash.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(StudioTheme.accent)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cancel Your Own Voice")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(StudioTheme.textPrimary)
+                    Text("Record 5s so HearUs mutes you automatically")
+                        .font(.caption)
+                        .foregroundStyle(StudioTheme.textSecondary)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(StudioTheme.textMuted)
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(StudioTheme.card)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(StudioTheme.accent.opacity(0.32), lineWidth: 0.75)
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: - In the Room Voices
 
     private var roomVoicesSection: some View {
@@ -299,7 +356,7 @@ struct ListenView: View {
                     Text("All Voices")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(StudioTheme.textPrimary)
-                    Text("Clean room speech")
+                    Text(status.settings.muteSelf && hasSelfVoice ? "Everyone except you" : "Everyone in room")
                         .font(.caption)
                         .foregroundStyle(StudioTheme.textSecondary)
                         .lineLimit(1)

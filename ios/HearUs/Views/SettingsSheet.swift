@@ -70,7 +70,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Hearing Profile")
                 } footer: {
-                    Text("Voice Isolation leaves a subtle natural room floor at 90%. Speech Clarity boosts 2–6 kHz consonants for high-frequency hearing loss.")
+                    Text("At 100%, unselected voices and your own voice stay strictly muted. Lower slightly only if you want ambient room awareness.")
                 }
 
                 Section {

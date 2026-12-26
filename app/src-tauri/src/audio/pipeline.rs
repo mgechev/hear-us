@@ -238,11 +238,12 @@ impl StreamProcessor {
         let s0_hop = &stems[0][hop_start..hop_end];
         let s1_hop = &stems[1][hop_start..hop_end];
 
-        // Avoid running CPU CAM++ on every single hop in All Voices mode (cuts latency jitter 3x).
-        // On skipped hops in All Voices mode (mute_self=false), keep stem_gains=[1.0, 1.0] and
-        // preserve current speaker badges without flickering them off.
+        // Avoid running CPU CAM++ on every single hop in All Voices mode when no self voice
+        // needs real-time cancellation (cuts latency jitter 3x). When self-voice cancellation
+        // is active and a self profile exists, embed on every active hop so you're muted immediately!
+        let need_self_cancel = self.settings.mute_self && self.voicebook.has_self_voice();
         let need_embed_now = !self.tracker.is_all_voices_mode()
-            || self.settings.mute_self
+            || need_self_cancel
             || (self.hop_counter % ALL_VOICES_EMBED_EVERY_N_HOPS == 1);
         let decision = if need_embed_now {
             let active_start = WINDOW_SAMPLES
@@ -298,14 +299,21 @@ impl StreamProcessor {
         };
         self.sink.on_isolated_chunk(&isolated, &meta);
 
-        // Time-align ambient floor to the exact same [hop_start..hop_end] window as `isolated`.
+        // Apply SpeechLeveler AGC strictly to the isolated target speech BEFORE any optional
+        // ambient blend so muted speakers / self-voice can NEVER leak and get amplified!
+        let mut leveled_iso = isolated;
+        self.leveler.process_in_place(&mut leveled_iso);
+
+        let any_stem_suppressed =
+            (g0 < 0.5 && rms(s0_hop) > 0.006) || (g1 < 0.5 && rms(s1_hop) > 0.006);
         let aligned_ambient = &self.mix_window[hop_start..hop_end];
         let mut out = if self.route.feedback_detected {
             vec![0.0; hop_len]
+        } else if any_stem_suppressed || self.settings.isolation_strength >= 0.99 {
+            leveled_iso
         } else {
-            blend_ambient(&isolated, aligned_ambient, self.settings.isolation_strength)
+            blend_ambient(&leveled_iso, aligned_ambient, self.settings.isolation_strength)
         };
-        self.leveler.process_in_place(&mut out);
         self.eq.set_mode(self.settings.treble_boost);
         self.eq.process_in_place(&mut out);
         self.limiter.process_in_place(&mut out);

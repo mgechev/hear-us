@@ -17,7 +17,7 @@ constexpr size_t kLowOutWater = 4000;     // 250 ms: nudge playback slightly slo
 constexpr size_t kHighOutWater = 11200;   // 700 ms: nudge playback slightly faster
 constexpr size_t kMaxOutLatency = 20000;  // 1.25 s hard cap after extreme OS stalls
 constexpr size_t kTrimOutTarget = 7200;   // 450 ms recovery target
-constexpr float kIosMicPreGain = 2.4f;    // clean preamp before Rust SpeechLeveler AGC
+constexpr float kIosMicPreGain = 3.5f;    // clean preamp for unboosted iOS .measurement mic before SpeechLeveler AGC
 
 struct SpscRing {
     float buf[kRingCapacity];

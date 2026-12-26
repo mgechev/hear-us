@@ -109,12 +109,12 @@ pub struct SpeechLeveler {
 impl SpeechLeveler {
     pub fn new() -> Self {
         Self {
-            target_rms: 0.19, // -14.4 dBFS: clear, consistently high listening volume
+            target_rms: 0.36, // -8.9 dBFS: loud, full-bodied headphone listening volume under iOS .measurement mode
             gate_rms: 0.005,  // -46 dBFS: below this, hold steady without pumping room hiss
             min_gain: 0.50,   // -6.0 dB max attenuation for very loud close speech
-            max_gain: 6.0,    // +15.6 dB max boost for softer / farther speakers
+            max_gain: 12.0,   // +21.6 dB max boost for quieter / farther speakers
             env_rms: 0.05,
-            current_gain: 2.0,
+            current_gain: 3.2,
         }
     }
 
@@ -168,8 +168,8 @@ pub struct SoftPeakLimiter {
 impl SoftPeakLimiter {
     pub fn new() -> Self {
         Self {
-            threshold: 0.65,
-            ceiling: 0.94,
+            threshold: 0.78,
+            ceiling: 0.96,
             envelope: 0.0,
         }
     }
@@ -254,7 +254,7 @@ mod tests {
         let mut buf = vec![2.5_f32; 512];
         limiter.process_in_place(&mut buf);
         for &s in &buf {
-            assert!(s.abs() <= 0.95, "sample exceeded ceiling: {s}");
+            assert!(s.abs() <= 0.97, "sample exceeded ceiling: {s}");
         }
     }
 
