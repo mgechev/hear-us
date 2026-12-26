@@ -39,8 +39,6 @@ struct ListenView: View {
                     }
 
                     roomVoicesSection
-
-                    tuningSection
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -402,109 +400,6 @@ struct ListenView: View {
         .onTapGesture {
             hapticCount += 1
             store.toggleVoice(id: voice.id)
-        }
-    }
-
-    // MARK: - Studio Audio Tuning
-
-    private var tuningSection: some View {
-        let strengthBinding = Binding<Float>(
-            get: { status.settings.isolationStrength },
-            set: { store.updateIsolationStrength($0) }
-        )
-        let trebleBinding = Binding<TrebleBoost>(
-            get: { status.settings.trebleBoost },
-            set: {
-                hapticCount += 1
-                store.updateTrebleBoost($0)
-            }
-        )
-        let muteSelfBinding = Binding<Bool>(
-            get: { status.settings.muteSelf },
-            set: {
-                hapticCount += 1
-                store.updateMuteSelf($0)
-            }
-        )
-
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("AUDIO TUNING")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(StudioTheme.textMuted)
-                .tracking(0.6)
-                .padding(.horizontal, 4)
-
-            VStack(spacing: 0) {
-                // Voice Isolation Slider
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Voice Isolation")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(StudioTheme.textPrimary)
-                        Spacer()
-                        Text("\(Int((status.settings.isolationStrength * 100).rounded()))%")
-                            .font(.subheadline.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(StudioTheme.accent)
-                    }
-
-                    Slider(value: strengthBinding, in: 0.5...1.0, step: 0.05)
-                        .tint(StudioTheme.accent)
-
-                    HStack {
-                        Text("Natural Room")
-                        Spacer()
-                        Text("Max Focus")
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(StudioTheme.textMuted)
-                }
-                .padding(16)
-
-                Divider()
-                    .overlay(StudioTheme.hairline)
-                    .padding(.leading, 16)
-
-                // Speech Clarity (Treble Boost)
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Speech Clarity")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(StudioTheme.textPrimary)
-
-                    Picker("Speech Clarity", selection: trebleBinding) {
-                        ForEach(TrebleBoost.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                .padding(16)
-
-                Divider()
-                    .overlay(StudioTheme.hairline)
-                    .padding(.leading, 16)
-
-                // Mute My Voice
-                Toggle(isOn: muteSelfBinding) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Mute My Own Voice")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(StudioTheme.textPrimary)
-                        Text("Reduces echo when you speak")
-                            .font(.caption)
-                            .foregroundStyle(StudioTheme.textSecondary)
-                    }
-                }
-                .tint(StudioTheme.accent)
-                .padding(16)
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(StudioTheme.card)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(StudioTheme.hairline, lineWidth: 0.75)
-                    )
-            )
         }
     }
 }

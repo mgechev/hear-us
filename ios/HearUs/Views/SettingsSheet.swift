@@ -7,6 +7,18 @@ struct SettingsSheet: View {
     private var status: EngineStatus { store.status }
 
     var body: some View {
+        let strengthBinding = Binding<Float>(
+            get: { status.settings.isolationStrength },
+            set: { store.updateIsolationStrength($0) }
+        )
+        let trebleBinding = Binding<TrebleBoost>(
+            get: { status.settings.trebleBoost },
+            set: { store.updateTrebleBoost($0) }
+        )
+        let muteSelfBinding = Binding<Bool>(
+            get: { status.settings.muteSelf },
+            set: { store.updateMuteSelf($0) }
+        )
         let btMicBinding = Binding<Bool>(
             get: { status.settings.preferBluetoothMic },
             set: { store.updatePreferBluetoothMic($0) }
@@ -14,6 +26,53 @@ struct SettingsSheet: View {
 
         NavigationStack {
             Form {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Voice Isolation")
+                            Spacer()
+                            Text("\(Int((status.settings.isolationStrength * 100).rounded()))%")
+                                .monospacedDigit()
+                                .foregroundStyle(StudioTheme.accent)
+                        }
+                        Slider(value: strengthBinding, in: 0.5...1.0, step: 0.05)
+                            .tint(StudioTheme.accent)
+                        HStack {
+                            Text("Natural Room")
+                            Spacer()
+                            Text("Max Focus")
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(StudioTheme.textMuted)
+                    }
+                    .padding(.vertical, 4)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Speech Clarity")
+                        Picker("Speech Clarity", selection: trebleBinding) {
+                            ForEach(TrebleBoost.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .padding(.vertical, 4)
+
+                    Toggle(isOn: muteSelfBinding) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Mute My Own Voice")
+                            Text("Reduces echo when you speak")
+                                .font(.caption)
+                                .foregroundStyle(StudioTheme.textSecondary)
+                        }
+                    }
+                    .tint(StudioTheme.accent)
+                } header: {
+                    Text("Hearing Profile")
+                } footer: {
+                    Text("Voice Isolation leaves a subtle natural room floor at 90%. Speech Clarity boosts 2–6 kHz consonants for high-frequency hearing loss.")
+                }
+
                 Section {
                     LabeledContent("Microphone", value: status.route.inputName)
                     LabeledContent("Output", value: status.route.outputName)
@@ -67,7 +126,7 @@ struct SettingsSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 }
