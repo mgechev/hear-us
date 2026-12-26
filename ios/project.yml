@@ -1,0 +1,75 @@
+name: HearUs
+options:
+  bundleIdPrefix: app.voicelock.hearus
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+targets:
+  HearUs:
+    type: application
+    platform: iOS
+    sources:
+      - path: HearUs
+      - path: ../ml/exports/VoiceLockSeparator.mlpackage
+      - path: ../app/src-tauri/resources/models/voicelock_campp_int8.onnx
+        buildPhase: resources
+      - path: ../app/src-tauri/resources/models/voicelock_pit_int8.onnx
+        buildPhase: resources
+    info:
+      path: HearUs/Info.plist
+      properties:
+        CFBundleDisplayName: HearUs
+        CFBundleShortVersionString: "0.2.0"
+        CFBundleVersion: "2"
+        LSRequiresIPhoneOS: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIBackgroundModes:
+          - audio
+        NSMicrophoneUsageDescription: "HearUs listens to nearby conversations in real time so it can isolate the voices you choose directly on your iPhone."
+        NSBluetoothAlwaysUsageDescription: "HearUs routes isolated speech to your AirPods or Bluetooth headphones over high-quality A2DP audio."
+        UIRequiredDeviceCapabilities:
+          - arm64
+          - metal
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_NAME: HearUs
+        PRODUCT_BUNDLE_IDENTIFIER: app.voicelock.hearus
+        DEVELOPMENT_TEAM: MHP2Y4R2F9
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: HearUs/Bridge/hearus_ffi.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ARCHS: [arm64]
+        EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
+        ENABLE_BITCODE: false
+        LIBRARY_SEARCH_PATHS:
+          - $(inherited)
+          - $(PROJECT_DIR)/../app/src-tauri/target/aarch64-apple-ios/release
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - $(PROJECT_DIR)/../app/src-tauri/target/aarch64-apple-ios/release/libvoicelock_lib.a
+          - -lc++
+        COREML_CODEGEN_LANGUAGE: None
+    dependencies:
+      - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
+      - sdk: Accelerate.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreAudio.framework
+      - sdk: CoreML.framework
+      - sdk: Metal.framework
+      - sdk: Security.framework
+      - sdk: UIKit.framework

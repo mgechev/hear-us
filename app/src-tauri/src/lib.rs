@@ -1,19 +1,27 @@
 pub mod audio;
+#[cfg(feature = "tauri-app")]
 pub mod commands;
+pub mod ffi;
 pub mod ml;
 pub mod sinks;
 pub mod storage;
 pub mod tracker;
 pub mod types;
 
+#[cfg(feature = "tauri-app")]
 use std::sync::Arc;
+#[cfg(feature = "tauri-app")]
 use std::thread;
+#[cfg(feature = "tauri-app")]
 use std::time::Duration;
 
+#[cfg(feature = "tauri-app")]
 use tauri::{Emitter, Manager};
 
+#[cfg(feature = "tauri-app")]
 use crate::audio::pipeline::VoiceLockRuntime;
 
+#[cfg(feature = "tauri-app")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()

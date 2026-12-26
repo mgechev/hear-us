@@ -22,11 +22,13 @@ ml/exports/
 *.mp3
 !ml/benchmarks/samples/*.wav
 
-# Node / Rust / Tauri
+# Node / Rust / Tauri / iOS build artifacts
 node_modules/
 dist/
 target/
 app/src-tauri/gen/
+ios/build/
+ios/HearUs.xcodeproj/
 .DS_Store
 .env
 .env.*
